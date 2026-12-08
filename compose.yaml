@@ -1,0 +1,22 @@
+name: density-sr
+
+services:
+  web:
+    build:
+      context: .
+      args:
+        PIP_INDEX_URL: ${DENSITY_SR_PIP_INDEX_URL:-https://pypi.org/simple}
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:${DENSITY_SR_PORT:-5000}:5000"
+    volumes:
+      - type: bind
+        source: ${DENSITY_SR_KLINE_DIR:-./klines}
+        target: /klines
+        read_only: true
+        bind:
+          create_host_path: false
+      - state:/var/lib/density-sr
+
+volumes:
+  state:

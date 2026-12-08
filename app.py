@@ -35,7 +35,8 @@ app.secret_key = "density-sr-local-futures"
 
 # 全局共享状态：当前选定的数据文件夹（持久化到本地文件，重启后自动恢复）
 _state_lock = threading.Lock()
-_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".data_dir.txt")
+_MOUNTED_DATA_DIR = os.environ.get("DENSITY_SR_DATA_DIR", "")
+_STATE_FILE = os.environ.get("DENSITY_SR_STATE_FILE", os.path.join(config.BASE_DIR, ".data_dir.txt"))
 
 
 def _load_saved_dir() -> str:
@@ -47,7 +48,7 @@ def _load_saved_dir() -> str:
         return ""
 
 
-_state = {"data_dir": _load_saved_dir()}
+_state = {"data_dir": _load_saved_dir() or _MOUNTED_DATA_DIR}
 
 
 def get_data_dir() -> str:
@@ -55,12 +56,13 @@ def get_data_dir() -> str:
 
 
 def set_data_dir(path: str):
-    _state["data_dir"] = path
-    try:
-        with open(_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(path)
-    except OSError:
-        pass  # 持久化失败不影响本次会话
+    with _state_lock:
+        _state["data_dir"] = path
+        try:
+            with open(_STATE_FILE, "w", encoding="utf-8") as f:
+                f.write(path)
+        except OSError:
+            pass  # 持久化失败不影响本次会话
 
 
 _ENGINE = SREngine()
@@ -140,7 +142,7 @@ def _analyze_df(df, window: int, n_zones: int, symbol: str, tf: str,
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", mounted_data_dir=_MOUNTED_DATA_DIR)
 
 
 @app.route("/api/data_dir", methods=["GET", "POST"])
@@ -161,7 +163,9 @@ def api_data_dir():
 
 @app.route("/api/pick_dir")
 def api_pick_dir():
-    """弹出系统原生文件夹选择对话框，返回所选绝对路径（本地应用专用）"""
+    """返回挂载的行情目录，或在桌面环境打开文件夹选择器。"""
+    if _MOUNTED_DATA_DIR:
+        return jsonify({"path": _MOUNTED_DATA_DIR})
     try:
         import tkinter as tk
         from tkinter import filedialog

@@ -1,0 +1,14 @@
+*
+!requirements.txt
+!app.py
+!config.py
+!LICENSE
+!src
+!static
+!templates
+!data
+data/*
+!data/adj_factors.parquet
+!data/prob_models.json
+!data/score_calibration.json
+**/__pycache__

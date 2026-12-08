@@ -53,6 +53,26 @@
 
 必需列：`time`（unix 秒或毫秒）、`open`、`high`、`low`、`close`、`tick_volume`。
 
+## Docker 部署
+
+在本项目目录运行以下命令，构建镜像并等待服务通过健康检查。
+
+```bash
+docker compose up --build -d --wait
+```
+
+在部署机器上打开 [Density SR Web 界面](http://127.0.0.1:5000)，局域网内的其他设备打开 `http://宿主机IP:5000`。把 K 线 Parquet 文件放入项目的 `klines/` 目录，点击【加载数据目录】即可刷新品种列表。该目录在容器内以只读方式挂载为 `/klines`。如果行情按子目录存放，可在页面输入例如 `/klines/期货` 并按回车。所选路径保存在 Docker 卷中，重建容器后会自动恢复。
+
+要使用已有的行情目录，可以在 `compose.yaml` 同级的 `.env` 文件中设置 `DENSITY_SR_KLINE_DIR=/实际的行情目录`，然后重新运行上述命令。该目录须已存在，容器用户须有读取权限。服务监听 `0.0.0.0:5000`，可在同一文件中用 `DENSITY_SR_PORT` 更换宿主机端口。端口绑定及局域网验证要求见[容器部署规则](rules/docker.md)。
+
+镜像构建默认从 PyPI 安装依赖。如需使用镜像源，可在 `.env` 中设置 `DENSITY_SR_PIP_INDEX_URL` 为镜像的 HTTPS simple 索引地址。
+
+```bash
+docker compose ps          # 查看运行状态
+docker compose logs -f web # 查看日志
+docker compose down        # 停止服务，保留行情和目录设置
+```
+
 ## 快速开始
 
 ### 1. 安装依赖

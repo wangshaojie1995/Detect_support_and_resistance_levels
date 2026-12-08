@@ -478,9 +478,9 @@
     <div class="hero-row">
       <div class="field dir">
         <label>LOCAL MARKET DATA / PARQUET ROOT</label>
-        <input type="text" id="dirInput" placeholder="例如 D:\MT5_K线数据" value="">
+        <input type="text" id="dirInput" placeholder="{% if mounted_data_dir %}{{ mounted_data_dir }} 或其子目录{% else %}例如 D:\MT5_K线数据{% endif %}" value="{{ mounted_data_dir }}">
       </div>
-      <button class="btn secondary" id="browseDirBtn">点击选择数据文件夹</button>
+      <button class="btn secondary" id="browseDirBtn" data-mounted-dir="{{ mounted_data_dir }}">{{ '加载数据目录' if mounted_data_dir else '点击选择数据文件夹' }}</button>
       <button class="btn primary" id="fetchDataBtn">获取最新实时数据</button>
     </div>
     <div class="dir-status" id="dirStatus" style="display:none">
@@ -712,9 +712,13 @@ function loadDataDir(path){
   }).catch(e => showError('请求失败：'+e.message));
 }
 
-/* ---------- Browse folder (native picker via backend) ---------- */
+/* ---------- 加载容器内的目录，或打开桌面文件夹选择器 ---------- */
 $('#browseDirBtn').addEventListener('click', () => {
   const btn = $('#browseDirBtn');
+  if (btn.dataset.mountedDir) {
+    loadDataDir($('#dirInput').value || btn.dataset.mountedDir);
+    return;
+  }
   btn.disabled = true; const orig = btn.textContent; btn.textContent = '选择中…';
   fetch('/api/pick_dir').then(r => r.json()).then(d => {
     btn.disabled = false; btn.textContent = orig;
