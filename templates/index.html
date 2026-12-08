@@ -6,8 +6,8 @@
 <title>DENSITY · SR — Touch × Hold</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,500;9..144,700;9..144,900&family=Hanken+Grotesk:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,500;9..144,700;9..144,900&family=Hanken+Grotesk:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<script src="{{ url_for('static', filename='vendor/lightweight-charts-5.3.0/lightweight-charts.standalone.production.js') }}"></script>
 <style>
   :root{
     --bg:#0b0d12; --bg-2:#11141c;
@@ -108,13 +108,15 @@
     border-radius:20px;padding:24px 26px;margin-bottom:24px;backdrop-filter:blur(8px);position:relative;overflow:hidden;
   }
   .hero::before{content:"";position:absolute;top:-1px;left:24px;right:24px;height:1px;background:linear-gradient(90deg,transparent,var(--gold),transparent);opacity:0.6}
+  [hidden]{display:none!important}
+  input[type=datetime-local]{color-scheme:dark}
   .hero-row{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
   .field{display:flex;flex-direction:column;gap:7px}
   .field label{font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);font-weight:600}
   .field.dir{flex:1 1 360px}
   .field.dir input{width:100%}
   .field.sel{flex:1 1 200px}
-  input[type=text],select{
+  input[type=text],input[type=datetime-local],select{
     background:#0e1118;border:1px solid var(--border-strong);border-radius:11px;color:var(--text);
     padding:12px 15px;font-family:var(--font-mono);font-size:14.5px;transition:border-color .2s, box-shadow .2s;outline:none;
   }
@@ -220,7 +222,12 @@
   .legend-inline{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:8px;font-size:12px;color:var(--text-dim)}
   .legend-inline span{display:inline-flex;align-items:center;gap:6px}
   .swatch{width:12px;height:8px;border-radius:2px}
-  #mainChart{width:100%}
+  .swatch.current,.swatch.ema{height:0;border-top:2px dashed var(--gold)}
+  .swatch.ema{border-top:2px solid #e3b066}
+  #priceChartCard{content-visibility:visible}
+  #mainChart{width:100%;height:clamp(340px,60vh,480px)}
+  #chartReadout{min-height:1.6em;margin:4px 0;font:12px/1.6 var(--font-mono);color:var(--text-dim)}
+  .chart-credit{display:block;margin-top:4px;text-align:right;font-size:11px;color:var(--text-faint)}
 
   table.detail{font-size:13.5px}
   table.detail thead th{position:static}
@@ -264,28 +271,6 @@
   .progress-bar > i{display:block;height:100%;background:var(--gold);width:0;transition:width .3s}
 
   /* 弹窗 */
-  .modal-mask{position:fixed;inset:0;background:rgba(8,11,18,0.72);backdrop-filter:blur(4px);
-    display:flex;align-items:center;justify-content:center;z-index:9999;animation:modalIn .18s ease}
-  @keyframes modalIn{from{opacity:0}to{opacity:1}}
-  .modal-card{position:relative;width:620px;max-width:92vw;padding:44px 44px 38px;
-    background:linear-gradient(180deg,var(--panel-2),var(--panel));border:1px solid var(--border-strong);
-    border-radius:22px;box-shadow:0 24px 60px rgba(0,0,0,0.55);text-align:center;
-    animation:modalCardIn .25s cubic-bezier(.2,.8,.25,1)}
-  @keyframes modalCardIn{from{opacity:0;transform:translateY(12px) scale(.97)}to{opacity:1;transform:none}}
-  .modal-close{position:absolute;top:10px;right:14px;background:none;border:0;color:var(--text-dim);
-    font-size:26px;line-height:1;cursor:pointer;transition:color .15s}
-  .modal-close:hover{color:var(--text)}
-  .modal-icon{width:74px;height:74px;margin:0 auto 18px;border-radius:50%;
-    background:var(--gold-dim);display:flex;align-items:center;justify-content:center;font-size:38px}
-  .modal-card h3{font-size:24px;font-weight:600;margin-bottom:16px;color:var(--text)}
-  .modal-card p{font-size:15.5px;color:#d8d4cc;line-height:1.8;margin:10px 0}
-  .modal-card p b{color:var(--text);font-weight:600}
-  .modal-card .hl{color:var(--gold);font-weight:700;
-    background:linear-gradient(180deg,transparent 60%,var(--gold-dim) 60%);padding:0 3px;border-radius:3px}
-  .modal-qq{margin:22px 0 16px;padding:20px;border:1px dashed var(--gold);border-radius:14px;
-    font-family:var(--font-mono);font-size:28px;font-weight:600;color:var(--gold);letter-spacing:.5px}
-  .modal-note{font-size:14.5px;color:#c0bcb4!important;margin-top:18px!important}
-  .modal-card .btn.primary{margin-top:16px;width:100%;justify-content:center}
 
   /* ===== Quant terminal visual system ===== */
   :root{
@@ -382,7 +367,7 @@
   .hero{padding:18px 20px;margin-bottom:14px;backdrop-filter:blur(12px)}
   .hero::before{left:0;right:65%;background:linear-gradient(90deg,var(--gold),transparent);opacity:.85}
   .field label,.card .k,thead th{font-family:var(--font-mono);letter-spacing:.09em}
-  input[type=text],select{border-radius:7px;background:#050c13;border-color:var(--border-strong)}
+  input[type=text],input[type=datetime-local],select{border-radius:7px;background:#050c13;border-color:var(--border-strong)}
   input[type=text]:focus,select:focus{box-shadow:0 0 0 2px var(--gold-dim),0 0 22px rgba(56,215,255,.08)}
   .btn{border-radius:7px;font-family:var(--font-mono);font-size:12px;letter-spacing:.02em}
   .btn.primary{color:#001219;background:linear-gradient(135deg,#6ce5ff,#24c7ea);
@@ -422,6 +407,7 @@
   .state .big{font-family:var(--font-mono);font-size:34px}
   .state .sub{font-family:var(--font-mono);font-size:11px}
   @media(max-width:760px){
+    #priceChartCard .chart-title{flex-direction:column;align-items:flex-start;gap:4px}
     .terminal-strip{grid-template-columns:1fr 1fr}
     .terminal-cell:first-child{grid-column:1/-1}
     .wrap{padding:16px 12px 50px}
@@ -476,13 +462,23 @@
   <!-- ===== Data dir hero ===== -->
   <div class="hero">
     <div class="hero-row">
-      <div class="field dir">
+      <div class="field sel">
+        <label for="sourceSel">数据源</label>
+        <select id="sourceSel"><option value="gold">黄金实盘</option><option value="parquet">本地 Parquet</option></select>
+      </div>
+      <div class="field sel" id="rangeField">
+        <label for="rangeMode">分析时段</label>
+        <select id="rangeMode"><option value="latest">最新行情</option><option value="history">历史区间</option></select>
+      </div>
+      <div class="field" id="fromField" hidden><label for="rangeFrom">开始 · 北京时间</label><input id="rangeFrom" type="datetime-local"></div>
+      <div class="field" id="toField" hidden><label for="rangeTo">结束 · 北京时间</label><input id="rangeTo" type="datetime-local"></div>
+      <div class="field dir" id="dirField" hidden>
         <label>LOCAL MARKET DATA / PARQUET ROOT</label>
         <input type="text" id="dirInput" placeholder="{% if mounted_data_dir %}{{ mounted_data_dir }} 或其子目录{% else %}例如 D:\MT5_K线数据{% endif %}" value="{{ mounted_data_dir }}">
       </div>
-      <button class="btn secondary" id="browseDirBtn" data-mounted-dir="{{ mounted_data_dir }}">{{ '加载数据目录' if mounted_data_dir else '点击选择数据文件夹' }}</button>
-      <button class="btn primary" id="fetchDataBtn">获取最新实时数据</button>
+      <button class="btn secondary" id="browseDirBtn" hidden data-mounted-dir="{{ mounted_data_dir }}">{{ '加载数据目录' if mounted_data_dir else '点击选择数据文件夹' }}</button>
     </div>
+    <div class="dir-status" id="goldStatus" aria-live="polite"></div>
     <div class="dir-status" id="dirStatus" style="display:none">
       <span>当前目录：</span><span class="lbl" id="dirLbl">—</span>
       <span>·</span><span>品种数：<span class="lbl" id="instCount">—</span></span>
@@ -500,7 +496,7 @@
         <label>TIMEFRAME / 周期</label>
         <select id="tfSel"></select>
       </div>
-      <div class="field sel">
+      <div class="field sel" id="windowField">
         <label>LOOKBACK / K线</label>
         <select id="windowSel">
           <option value="20">20</option>
@@ -528,7 +524,7 @@
           <option value="both">多空都做</option>
         </select>
       </div>
-      <label class="toggle" style="display:none">
+      <label class="toggle">
         <input type="checkbox" id="mtfChk">
         <span class="track"></span>
         <span style="font-size:12.5px;color:var(--text-dim)">多时间框架</span>
@@ -622,7 +618,7 @@
       </div>
     </div>
 
-    <div class="chart-card">
+    <div class="chart-card" id="priceChartCard">
       <div class="chart-title">
         <h3>价格走势 · 支撑/阻力位叠加</h3>
         <span class="hint" id="chartHint"></span>
@@ -630,10 +626,12 @@
       <div class="legend-inline">
         <span><i class="swatch" style="background:var(--support-bg)"></i>支撑区</span>
         <span><i class="swatch" style="background:var(--resistance-bg)"></i>压力区</span>
-        <span><i class="swatch" style="background:var(--gold)"></i>当前价</span>
-        <span><i class="swatch" style="background:var(--gold);opacity:0.8"></i>EMA20</span>
+        <span><i class="swatch current"></i>当前价</span>
+        <span><i class="swatch ema"></i>EMA20</span>
       </div>
-      <div id="mainChart"></div>
+      <div id="chartReadout"></div>
+      <div id="mainChart" role="group" aria-label="价格 K 线与成交量，时间为北京时间"></div>
+      <a class="chart-credit" href="{{ url_for('static', filename='vendor/lightweight-charts-5.3.0/NOTICE.txt') }}">TradingView Lightweight Charts™ 版权声明</a>
     </div>
 
     <div class="section-head"><span class="num">01</span><h2>支撑/阻力带列表</h2><span class="line"></span></div>
@@ -663,32 +661,19 @@
 
 </div>
 
-<!-- ===== 实时数据弹窗 ===== -->
-<div class="modal-mask" id="fetchDataModal" style="display:none">
-  <div class="modal-card">
-    <button class="modal-close" id="fetchDataClose">×</button>
-    <div class="modal-icon">⚡</div>
-    <h3>获取最新实时数据</h3>
-    <p>当前版本基于本地离线 K 线文件进行分析。</p>
-    <p>如需接入<span class="hl">实时行情数据接口</span>，获取分钟级、Tick 级实时推送，请联系：</p>
-    <div class="modal-qq">QQ：1316324013</div>
-    <p class="modal-note">开通量化数据接口后，即可在策略中实时拉取多品种、多周期行情。</p>
-    <button class="btn primary" id="fetchDataOk">我知道了</button>
-  </div>
-</div>
-
 <script>
 const $ = s => document.querySelector(s);
 const fmt = (n, d=2) => n==null||isNaN(n) ? '—' : Number(n).toLocaleString('zh-CN',{minimumFractionDigits:d,maximumFractionDigits:d});
 
 // 价格自适应格式化：根据数值大小选择小数位（外汇4位、期货/股票2位、小差值5位）
+const pricePrecision = n => {
+  const a = Math.abs(n);
+  if (a >= 10) return 2;
+  return a >= 1 ? 4 : 5;
+};
 const fmtPrice = (n) => {
   if (n==null||isNaN(n)) return '—';
-  const a = Math.abs(n);
-  let d;
-  if (a >= 10) d = 2;        // 期货/股票 4567.89 / 45.67
-  else if (a >= 1) d = 4;    // 外汇 1.0850
-  else d = 5;                // 小差值 0.00028
+  const d = pricePrecision(n);
   return Number(n).toLocaleString('zh-CN',{minimumFractionDigits:d,maximumFractionDigits:d});
 };
 
@@ -735,34 +720,9 @@ $('#dirInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') loadDataDir($('#dirInput').value);
 });
 
-/* ---------- 实时数据弹窗 ---------- */
-console.log('[init] 绑定实时数据弹窗事件');
-const fetchDataModal = $('#fetchDataModal');
-const fetchDataBtn = $('#fetchDataBtn');
-console.log('[init] fetchDataModal:', fetchDataModal, 'fetchDataBtn:', fetchDataBtn);
-function openFetchDataModal(){ if(fetchDataModal) fetchDataModal.style.display='flex'; }
-function closeFetchDataModal(){ if(fetchDataModal) fetchDataModal.style.display='none'; }
-if (fetchDataBtn) {
-  fetchDataBtn.addEventListener('click', () => {
-    console.log('[click] 获取最新实时数据按钮被点击');
-    openFetchDataModal();
-  });
-} else {
-  console.error('[error] 未找到 #fetchDataBtn 按钮');
-}
-const fdClose = $('#fetchDataClose');
-const fdOk = $('#fetchDataOk');
-if (fdClose) fdClose.addEventListener('click', closeFetchDataModal);
-if (fdOk) fdOk.addEventListener('click', closeFetchDataModal);
-if (fetchDataModal) fetchDataModal.addEventListener('click', (e) => {
-  if (e.target === fetchDataModal) closeFetchDataModal();   // 点击遮罩关闭
-});
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && fetchDataModal && fetchDataModal.style.display !== 'none') closeFetchDataModal();
-});
-
 function loadInstruments(){
   fetch('/api/instruments').then(r => r.json()).then(d => {
+    if ($('#sourceSel').value !== 'parquet') return;
     if (d.error) { showError(d.error); return; }
     instruments = d.instruments;
     tfLabels = d.tf_labels || {};
@@ -781,14 +741,17 @@ function loadInstruments(){
 
     // default tf = D1
     fillTfSelect(instruments[0]?.timeframes || ['D1']);
+    rangeFields();
     showError(''); $('#errorState').style.display='none';
   }).catch(e => showError('请求失败：'+e.message));
 }
 
 $('#symbolSel').addEventListener('change', () => {
+  if ($('#sourceSel').value === 'gold') return;
   const sym = $('#symbolSel').value;
   const inst = instruments.find(i => i.symbol === sym);
   fillTfSelect(inst ? inst.timeframes : []);
+  rangeFields();
 });
 
 function fillTfSelect(tfs){
@@ -798,25 +761,127 @@ function fillTfSelect(tfs){
   if (tfs.includes('D1')) sel.value = 'D1';
 }
 
-/* ---------- Analyze single ---------- */
-$('#analyzeBtn').addEventListener('click', () => {
-  const symbol = $('#symbolSel').value;
-  if (!symbol) { showError('请选择品种'); return; }
+let activeAnalysis;
+let refreshTimer;
+const goldPeriods = {{ gold_periods | tojson }};
+const syncLabels = {
+  local:'本地历史已覆盖', ready:'行情已同步', syncing:'正在补取历史',
+  waiting_for_bars:'等待终端上报 K 线', waiting_for_subscription:'等待采集订阅',
+  no_online_account:'暂无在线 MT5 账户', no_capable_terminal:'等待采集终端心跳',
+  no_authorized_source:'暂无有查看授权的采集账户', no_xauusd_source:'无可用 XAUUSD 采集账户',
+  source_changed:'采集来源已切换，正在重新核对缺口', hub_unreachable:'Hub 连接超时或离线',
+  unauthorized:'Hub 令牌校验失败', not_configured:'尚未配置 Hub 地址和行情只读令牌',
+  hub_busy:'Hub 正在限流，稍后重试', invalid_response:'Hub 未返回有效的确认页', hub_error:'Hub 请求失败'
+};
+const beijingFormatter = new Intl.DateTimeFormat('zh-CN', {
+  timeZone:'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false
+});
+const beijingTime = seconds => beijingFormatter.format(seconds * 1000);
+function cancelAnalysis(){
+  clearTimeout(refreshTimer);
+  activeAnalysis?.abort();
+  stopLoading();
+}
+function rangeFields(){
+  const available = $('#sourceSel').value === 'gold'
+    || ($('#symbolSel').value === 'XAUUSD' && goldPeriods.includes($('#tfSel').value));
+  $('#rangeField').hidden = !available;
+  const historical = available && $('#rangeMode').value === 'history';
+  $('#fromField').hidden = $('#toField').hidden = !historical;
+  if (historical && !$('#rangeTo').value){
+    const localInput = time => new Date(time + 8 * 3600000).toISOString().slice(0,16);
+    $('#rangeTo').value = localInput(Date.now());
+    $('#rangeFrom').value = localInput(Date.now() - 7 * 86400000);
+  }
+}
+function selectSource(){
+  cancelAnalysis();
+  const gold = $('#sourceSel').value === 'gold';
+  $('#dirField').hidden = $('#browseDirBtn').hidden = $('#windowField').hidden = $('#analyzeAllBtn').hidden = gold;
+  $('#rangeField').hidden = $('#goldStatus').hidden = !gold;
+  $('#dirStatus').style.display = $('#detailWrap').style.display = $('#summaryWrap').style.display = 'none';
+  $('#analyzeHero').style.display = gold ? 'block' : 'none';
+  $('#emptyState').style.display = gold ? 'none' : 'block';
+  $('#symbolSel').disabled = gold;
+  $('#dirDot').classList.add('off');
+  $('#dirPillText').textContent = gold ? '黄金实盘 · 北京时间' : '未选择数据文件夹';
+  $('#goldStatus').textContent = '';
+  rangeFields();
+  showError('');
+  if (gold){
+    $('#symbolSel').replaceChildren(new Option('XAUUSD','XAUUSD'));
+    $('#tfSel').replaceChildren(...goldPeriods.map(p => new Option(p,p)));
+    $('#tfSel').value = 'M5';
+    analyze();
+  } else {
+    $('#symbolSel').replaceChildren(new Option('— 选择品种 —',''));
+    rangeFields();
+    fetch('/api/data_dir').then(r=>r.json()).then(d=>{
+      if ($('#sourceSel').value === 'parquet' && d.set){
+        $('#dirInput').value = d.path;
+        loadInstruments();
+      }
+    }).catch(e=>showError(e.message));
+  }
+}
+async function analyze(background = false){
+  cancelAnalysis();
+  const controller = new AbortController();
+  activeAnalysis = controller;
+  const source = $('#sourceSel').value, symbol = $('#symbolSel').value;
+  const gold = source === 'gold', latest = $('#rangeMode').value === 'latest';
+  if (!symbol){ showError('请选择品种'); return; }
   const params = new URLSearchParams({
-    symbol, tf: $('#tfSel').value,
-    window: $('#windowSel').value, n_zones: $('#zonesSel').value,
-    mtf: $('#mtfChk').checked ? 'true' : 'false',
-    direction: $('#dirSel').value
+    source, symbol, tf:$('#tfSel').value, window:$('#windowSel').value,
+    n_zones:$('#zonesSel').value, mtf:String($('#mtfChk').checked), direction:$('#dirSel').value
   });
-  startLoading(['正在读取数据…','计算成交分布…','检测支撑/阻力位…','回溯历史有效性…']);
-  fetch('/api/analyze?' + params).then(r => r.json()).then(d => {
-    stopLoading();
-    if (d.error) { showError(d.error); return; }
-    renderDetail(d);
+  if (!$('#rangeField').hidden && !latest){
+    const timestamp = id => Date.parse($(id).value + ':00+08:00') / 1000;
+    const start = timestamp('#rangeFrom'), end = timestamp('#rangeTo');
+    if (!(start < end && end <= Date.now()/1000)){ showError('请检查北京时间起止范围'); return; }
+    params.set('start', String(start)); params.set('end', String(end));
+  }
+  if (!background) startLoading(['正在读取 K 线…','正在分析收盘行情…']);
+  let retry = gold && latest;
+  try {
+    const response = await fetch('/api/analyze?' + params, {signal:controller.signal});
+    const d = await response.json();
+    if (controller.signal.aborted) return;
+    if (d.error) throw new Error(d.error);
+    showError(d.message || '');
+    if (gold){
+      const states = Object.entries(d.sync_status);
+      $('#goldStatus').textContent = states.map(([p,state])=>p+' · '+(syncLabels[state] || state)).join('　');
+      $('#dirDot').classList.toggle('off', d.sync_status[d.tf] !== 'ready');
+      const missing = Object.entries(d.mtf_omitted).map(([p,count])=>p+'（'+count+' 根）');
+      if (missing.length) $('#goldStatus').textContent += '　未参与共振：' + missing.join('、');
+      retry ||= states.some(([,state])=>['syncing','source_changed','waiting_for_bars','waiting_for_subscription','hub_unreachable','hub_busy'].includes(state));
+    }
+    const chartKey = JSON.stringify([source, gold ? null : $('#dirInput').value, symbol, d.tf, params.get('start'), params.get('end')]);
+    renderDetail(d, chartKey);
     currentSymbol = symbol;
-    // highlight row
     document.querySelectorAll('#summaryTable tbody tr').forEach(tr => tr.classList.remove('active'));
-  }).catch(e => { stopLoading(); showError('请求失败：'+e.message); });
+  } catch(e) {
+    if (!controller.signal.aborted) showError('请求失败：'+e.message);
+  } finally {
+    if (!controller.signal.aborted){
+      stopLoading();
+      if (retry && !document.hidden) refreshTimer = setTimeout(()=>analyze(true), 5000);
+    }
+  }
+}
+$('#sourceSel').addEventListener('change', selectSource);
+$('#rangeMode').addEventListener('change', ()=>{ rangeFields(); analyze(); });
+for (const id of ['#tfSel','#zonesSel','#dirSel','#mtfChk','#rangeFrom','#rangeTo']){
+  $(id).addEventListener('change', ()=>{
+    if (id === '#tfSel') rangeFields();
+    if ($('#sourceSel').value === 'gold') analyze();
+  });
+}
+$('#analyzeBtn').addEventListener('click', ()=>analyze());
+document.addEventListener('visibilitychange', ()=>{
+  if ($('#sourceSel').value !== 'gold') return;
+  if (document.hidden) cancelAnalysis(); else analyze(true);
 });
 
 /* ---------- Analyze all ---------- */
@@ -833,7 +898,7 @@ $('#analyzeAllBtn').addEventListener('click', () => {
     if (d.error) { showError(d.error); return; }
     allRows = d.rows;
     scanPage = 1;
-    renderSummary(d);
+    if ($('#sourceSel').value === 'parquet') renderSummary(d);
   }).catch(e => { stopLoading(); showError('请求失败：'+e.message); });
 });
 
@@ -944,18 +1009,20 @@ $('#summaryTable tbody').addEventListener('click', e => {
 });
 
 /* ---------- Detail render ---------- */
-function renderDetail(d){
+function renderDetail(d, chartKey){
   $('#detailWrap').style.display='block';
   $('#detailWrap').classList.add('show');
   $('#sName').textContent = d.stock_name;
   $('#sCode').textContent = d.stock_code + ' · ' + (d.tf_label||d.tf);
   $('#sPrice').textContent = fmtPrice(d.current_price);
   const chg = $('#sChg'); const cp = d.change_pct;
-  chg.textContent = (cp>=0?'+':'') + fmt(cp) + '%';
+  chg.textContent = cp==null ? '—' : (cp>=0?'+':'') + fmt(cp) + '%';
   chg.className = 'chg-badge ' + (cp>=0?'up':'down');
   $('#sMeta').textContent = `关键位 ${d.n_zones} · 样本 ${d.data_bars} 条`;
+  if ('last_close' in d) $('#sMeta').textContent += ' · 最后收盘（北京时间）' + (d.last_close ? beijingTime(d.last_close) : '—');
   $('#chartHint').textContent = `${d.stock_name} · ${d.tf_label||d.tf} · 现价 ${fmtPrice(d.current_price)}`;
 
+  if (d.preview_time) $('#chartHint').textContent += ' · 最后一根为形成中预览';
   const sm = d.summary || {};
   const eng = d.engine || {};
   const nz = sm.nearest;
@@ -985,8 +1052,9 @@ function renderDetail(d){
   $('#kZones').textContent = d.zones.length + ' 个';
   $('#kAtr').textContent = eng.atr_pct != null ? fmt(eng.atr_pct)+'%' : '—';
 
-  drawMainChart(d);
+  drawMainChart(d, chartKey);
   renderZoneTable(d.zones, eng);
+  if ('last_close' in d) $('#zoneNote').textContent = '触及和守住概率使用股票样本校准。黄金行情按所选周期的已收盘 K 线分析。';
   renderCaveat(sm, eng);
 }
 
@@ -1003,66 +1071,154 @@ const TF_ZONE_COLORS = {
   'MN1': {bg:'rgba(187,143,206,0.10)',line:'rgba(187,143,206,0.50)',text:'#bb8fce'},
 };
 
-function drawMainChart(d){
-  const k = d.kline;
-  const shapes = [], annotations = [];
-  // 主周期关键位
-  d.zones.forEach(z => {
-    const isS = z.zone_type==='support';
-    shapes.push({type:'rect',xref:'paper',x0:0,x1:1,y0:z.low,y1:z.high,
-      fillcolor: isS?'rgba(74,222,128,0.13)':'rgba(248,113,113,0.13)',line:{width:0},layer:'below'});
-    shapes.push({type:'line',xref:'paper',x0:0,x1:1,y0:z.center,y1:z.center,
-      line:{color:isS?'rgba(74,222,128,0.45)':'rgba(248,113,113,0.45)',width:1,dash:'dot'}});
-    annotations.push({xref:'paper',x:1,y:z.center,xanchor:'left',yanchor:'middle',
-      text:(isS?'支撑 ':'压力 ')+fmtPrice(z.center),showarrow:false,
-      font:{color:isS?'#4ade80':'#f87171',size:11,family:'JetBrains Mono'},bgcolor:'rgba(11,13,18,0.7)'});
-  });
-  // 多周期关键位叠加（不同颜色）
-  (d.mtf_zones || []).forEach(item => {
-    const colors = TF_ZONE_COLORS[item.tf] || {bg:'rgba(227,176,102,0.10)',line:'rgba(227,176,102,0.50)',text:'#e3b066'};
-    item.zones.forEach(z => {
-      const isS = z.zone_type==='support';
-      shapes.push({type:'rect',xref:'paper',x0:0,x1:1,y0:z.low,y1:z.high,
-        fillcolor: colors.bg, line:{width:0}, layer:'below'});
-      shapes.push({type:'line',xref:'paper',x0:0,x1:1,y0:z.center,y1:z.center,
-        line:{color:colors.line, width:1.2, dash:'dot'}});
-      annotations.push({xref:'paper',x:1,y:z.center,xanchor:'left',yanchor:'middle',
-        text:`${item.tf_label} ${isS?'支撑':'压力'} ${fmtPrice(z.center)}`,showarrow:false,
-        font:{color:colors.text,size:10,family:'JetBrains Mono'},bgcolor:'rgba(11,13,18,0.7)'});
-    });
-  });
-  shapes.push({type:'line',xref:'paper',x0:0,x1:1,y0:d.current_price,y1:d.current_price,line:{color:'#e3b066',width:1.6,dash:'dash'}});
-  const volColors = k.close.map((c,i)=> c>=k.open[i] ? 'rgba(74,222,128,0.4)':'rgba(248,113,113,0.4)');
-  // 计算 EMA20
-  const ema20 = calcEMA(k.close, 20);
-  const traces = [
-    {type:'candlestick',x:k.dates,open:k.open,high:k.high,low:k.low,close:k.close,
-     increasing:{line:{color:'#4ade80'},fillcolor:'rgba(74,222,128,0.25)'},
-     decreasing:{line:{color:'#f87171'},fillcolor:'rgba(248,113,113,0.25)'},
-     name:'K线',xaxis:'x',yaxis:'y'},
-    {type:'scatter',mode:'lines',x:k.dates,y:ema20,
-     line:{color:'#e3b066',width:1.8},name:'EMA20',xaxis:'x',yaxis:'y',
-     hovertemplate:'EMA20: %{y}<extra></extra>'},
-    {type:'bar',x:k.dates,y:k.volume,marker:{color:volColors},name:'成交量',xaxis:'x',yaxis:'y2',showlegend:false}
-  ];
-  Plotly.react('mainChart', traces, {
-    paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)',
-    font:{family:'Hanken Grotesk, sans-serif',color:'#9aa0ad',size:12},
-    margin:{l:62,r:78,t:10,b:30}, dragmode:'pan',
-    xaxis:{rangeslider:{visible:false},gridcolor:'rgba(255,255,255,0.05)',linecolor:'rgba(255,255,255,0.12)',anchor:'y'},
-    yaxis:{domain:[0.26,1],side:'left',gridcolor:'rgba(255,255,255,0.05)',linecolor:'rgba(255,255,255,0.12)',tickfont:{family:'JetBrains Mono'}},
-    yaxis2:{domain:[0,0.20],anchor:'x',showgrid:false,tickfont:{family:'JetBrains Mono'}},
-    shapes,annotations, showlegend:true, legend:{orientation:'h',x:0,y:1.08,font:{size:11}},
-    height:480
-  },{displayModeBar:true,displaylogo:false,scrollZoom:true,responsive:true,modeBarButtonsToRemove:['lasso2d','select2d']});
+let marketChart;
+
+function showCandleValues(state){
+  const bar = state.bars.find(b => b.time === state.hoverTime) || state.bars.at(-1);
+  const readout = $('#chartReadout');
+  if (!bar){
+    readout.textContent = '暂无 K 线数据';
+    return;
+  }
+  readout.textContent = [
+    beijingTime(bar.time), '开 ' + fmtPrice(bar.open), '高 ' + fmtPrice(bar.high),
+    '低 ' + fmtPrice(bar.low), '收 ' + fmtPrice(bar.close), '量 ' + fmt(bar.volume, 0),
+    'EMA20 ' + fmtPrice(bar.ema)
+  ].join('　');
 }
 
-/* 计算 EMA（与后端 pandas ewm adjust=False 一致） */
+function initMarketChart(){
+  const {createChart, CandlestickSeries, LineSeries, HistogramSeries, ColorType, CrosshairMode, TickMarkType} = LightweightCharts;
+  const grid = {color:'rgba(255,255,255,0.06)'};
+  const chart = createChart($('#mainChart'), {
+    autoSize:true,
+    layout:{background:{type:ColorType.Solid, color:'#11141c'}, textColor:'#9aa0ad', attributionLogo:true,
+      panes:{separatorColor:'#2a2e39'}},
+    crosshair:{mode:CrosshairMode.Normal},
+    grid:{vertLines:grid, horzLines:grid},
+    rightPriceScale:{borderColor:'#2a2e39'},
+    localization:{locale:'zh-CN', timeFormatter:beijingTime},
+    timeScale:{
+      borderColor:'#2a2e39', timeVisible:true, secondsVisible:false, minBarSpacing:3,
+      tickMarkFormatter:(time, kind) => {
+        const label = beijingTime(time);
+        if (kind === TickMarkType.Year) return label.slice(0,4);
+        return kind >= TickMarkType.Time ? label.slice(-5) : label.slice(5,10);
+      }
+    }
+  });
+  const candles = chart.addSeries(CandlestickSeries, {
+    upColor:'#4ade80', downColor:'#f87171', wickUpColor:'#4ade80', wickDownColor:'#f87171',
+    borderVisible:false, priceLineVisible:false, lastValueVisible:false
+  });
+  const ema = chart.addSeries(LineSeries, {color:'#e3b066', lineWidth:2, priceLineVisible:false, lastValueVisible:false});
+  const volume = chart.addSeries(HistogramSeries, {priceFormat:{type:'volume'}, priceLineVisible:false, lastValueVisible:false}, 1);
+  chart.panes()[0].setStretchFactor(4);
+  chart.panes()[1].setStretchFactor(1);
+  const state = {chart, candles, ema, volume, bars:[], bands:[]};
+  chart.subscribeCrosshairMove(({time}) => {
+    state.hoverTime = time;
+    showCandleValues(state);
+  });
+  return state;
+}
+
+function updatePriceBands(state, d, times, priceFormat){
+  const {BaselineSeries, LineStyle} = LightweightCharts;
+  const groups = [{tf:'', zones:d.zones}, ...(d.mtf_zones || [])];
+  const ends = times.length > 1 ? [times[0], times.at(-1)] : times;
+  const bands = groups.flatMap(group => group.zones.map(z => {
+    const support = z.zone_type === 'support';
+    const rgb = support ? '74,222,128' : '248,113,113';
+    const colors = group.tf ? (TF_ZONE_COLORS[group.tf] || {bg:'rgba(227,176,102,0.10)', line:'#bc945c', text:'#e3b066'})
+      : {bg:'rgba(' + rgb + ',0.13)', line:'rgba(' + rgb + ',0.55)', text:support ? '#4ade80' : '#f87171'};
+    const title = (group.tf ? (group.tf_label || group.tf) + ' ' : '') + (support ? '支撑' : '压力');
+    return {low:z.low, high:z.high, center:z.center, colors, title};
+  }));
+  const signature = JSON.stringify([ends, priceFormat.precision, bands]);
+  if (state.bandSignature === signature) return;
+  state.bandSignature = signature;
+  for (const series of state.bands) state.chart.removeSeries(series);
+  state.bands = [];
+  for (const {low, high, center, colors, title} of bands){
+    const band = state.chart.addSeries(BaselineSeries, {
+      baseValue:{type:'price', price:low}, topFillColor1:colors.bg, topFillColor2:colors.bg,
+      bottomFillColor1:'transparent', bottomFillColor2:'transparent', lineVisible:false, baseLineVisible:false,
+      lastValueVisible:false, priceLineVisible:false, crosshairMarkerVisible:false, priceFormat,
+      autoscaleInfoProvider:() => ({priceRange:{minValue:low, maxValue:high}})
+    });
+    band.setData(ends.map(time => ({time, value:high})));
+    band.setSeriesOrder(0);
+    band.createPriceLine({price:center, title, color:colors.line, lineWidth:1, lineStyle:LineStyle.Dotted,
+      axisLabelColor:'#222630', axisLabelTextColor:colors.text});
+    state.bands.push(band);
+  }
+}
+
+function drawMainChart(d, chartKey){
+  const state = marketChart ||= initMarketChart();
+  const {chart, candles, ema, volume} = state;
+  const k = d.kline, averages = calcEMA(k.close, 20);
+  const bars = k.time.map((time, i) => ({
+    time, open:k.open[i], high:k.high[i], low:k.low[i], close:k.close[i], volume:k.volume[i], ema:averages[i]
+  }));
+  const volumePoint = b => ({time:b.time, value:b.volume, color:b.close >= b.open ? 'rgba(74,222,128,0.5)' : 'rgba(248,113,113,0.5)'});
+  const emaPoint = b => ({time:b.time, value:b.ema});
+  const precision = pricePrecision(d.current_price ?? bars.at(-1)?.close ?? 10);
+  const priceFormat = {type:'price', precision, minMove:10 ** -precision};
+  if (state.precision !== precision){
+    candles.applyOptions({priceFormat});
+    ema.applyOptions({priceFormat});
+    state.precision = precision;
+  }
+  const scale = chart.timeScale(), previous = state.bars;
+  const newView = state.key !== chartKey || !previous.length;
+  const range = scale.getVisibleRange(), logical = scale.getVisibleLogicalRange();
+  const nearLatest = logical && logical.to >= previous.length - 1;
+  // Confirmed gold candles are immutable. An update within the same window only changes its preview.
+  const sameWindow = !newView && d.source === 'gold' && d.last_close === state.lastClose
+    && bars.length === previous.length && bars[0].time === previous[0].time && bars.at(-1).time === previous.at(-1).time;
+  state.bars = bars;
+  if (sameWindow){
+    if (d.preview_time != null){
+      const bar = bars.at(-1);
+      candles.update(bar);
+      volume.update(volumePoint(bar));
+      if (bar.ema != null) ema.update(emaPoint(bar));
+    }
+  } else {
+    candles.setData(bars);
+    volume.setData(bars.map(volumePoint));
+    ema.setData(bars.filter(b => b.ema != null).map(emaPoint));
+  }
+  updatePriceBands(state, d, k.time, priceFormat);
+  if (d.current_price != null){
+    if (state.currentPrice) state.currentPrice.applyOptions({price:d.current_price});
+    else state.currentPrice = candles.createPriceLine({price:d.current_price, title:'当前价',
+      color:getComputedStyle(document.documentElement).getPropertyValue('--gold').trim(),
+      lineWidth:1, lineStyle:LightweightCharts.LineStyle.Dashed});
+  } else if (state.currentPrice){
+    candles.removePriceLine(state.currentPrice);
+    state.currentPrice = null;
+  }
+  if (newView){
+    state.hoverTime = null;
+    scale.applyOptions({timeVisible:/^(M\d+|H\d+)$/.test(d.tf)});
+    chart.priceScale('right').applyOptions({autoScale:true});
+    if (bars.length) scale.fitContent();
+  } else if (!sameWindow && bars.length && range && !nearLatest){
+    scale.setVisibleRange(range);
+  }
+  state.key = chartKey;
+  state.lastClose = d.last_close;
+  showCandleValues(state);
+}
+
+/* EMA 首值取前 period 根收盘价的简单平均。 */
 function calcEMA(values, period){
   if (!values || values.length === 0) return [];
   const k = 2 / (period + 1);
   const out = new Array(values.length).fill(null);
-  // 第一个有效点作为初始 EMA（SMA 初始化）
   if (values.length < period) return out;
   let sma = 0;
   for (let i = 0; i < period; i++) sma += values[i];
@@ -1130,15 +1286,7 @@ function renderCaveat(sm, eng){
       · <code>python scripts/factor_analysis.py out/final</code>（单因子有效性）</p>`;
 }
 
-/* ---------- auto load on start if default path set ---------- */
-window.addEventListener('load', () => {
-  fetch('/api/data_dir').then(r=>r.json()).then(d=>{
-    if (d.set && d.path){
-      $('#dirInput').value = d.path;
-      loadInstruments();
-    }
-  }).catch(()=>{});
-});
+selectSource();
 </script>
 <script src="/static/bg.js"></script>
 

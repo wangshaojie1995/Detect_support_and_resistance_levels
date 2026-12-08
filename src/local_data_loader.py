@@ -13,7 +13,6 @@
 
 import os
 import re
-from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -210,7 +209,11 @@ def load_kline(data_dir: str, symbol: str, tf: str) -> pd.DataFrame:
     if not os.path.exists(path):
         raise FileNotFoundError(f"找不到数据文件: {path}")
 
-    df = pd.read_parquet(path)
+    return market_frame(pd.read_parquet(path), path)
+
+
+def market_frame(df: pd.DataFrame, source: str) -> pd.DataFrame:
+    """Normalize MT5 Parquet and confirmed Hub candles for the same engine."""
 
     # 兼容列名：tick_volume → volume
     if "tick_volume" in df.columns and "volume" not in df.columns:
@@ -227,13 +230,13 @@ def load_kline(data_dir: str, symbol: str, tf: str) -> pd.DataFrame:
     elif "date" in df.columns:
         df["date"] = pd.to_datetime(df["date"])
     else:
-        raise ValueError(f"文件 {path} 缺少 time/date 列")
+        raise ValueError(f"文件 {source} 缺少 time/date 列")
 
     # 确保所需列存在
     required = ["open", "high", "low", "close", "volume"]
     for c in required:
         if c not in df.columns:
-            raise ValueError(f"文件 {path} 缺少列: {c}")
+            raise ValueError(f"文件 {source} 缺少列: {c}")
 
     # 转数值
     for c in required:
@@ -243,6 +246,7 @@ def load_kline(data_dir: str, symbol: str, tf: str) -> pd.DataFrame:
     df = df.dropna(subset=required)
     df = df[df["volume"] > 0].copy()
 
+    df = df.sort_values("date").reset_index(drop=True)
     # 可选字段填充（density_analyzer 不强制要求）
     if "amount" not in df.columns:
         df["amount"] = df["close"] * df["volume"]
@@ -252,9 +256,6 @@ def load_kline(data_dir: str, symbol: str, tf: str) -> pd.DataFrame:
     if "pct_chg" not in df.columns:
         df["pct_chg"] = df["close"].pct_change() * 100
     df["pct_chg"] = df["pct_chg"].fillna(0)
-
-    df.sort_values("date", inplace=True)
-    df.reset_index(drop=True, inplace=True)
 
     # 统一最终列顺序
     return df[["date", "open", "high", "low", "close", "volume", "amount", "turn", "pct_chg"]]

@@ -1,7 +1,7 @@
 """
-支撑/阻力位检测 Web 应用（本地数据版）
+支撑/阻力位检测 Web 应用
 
-数据源：用户指定的本地文件夹，内含 parquet K线文件
+数据源：本地 Parquet 文件，或经 Hub 确认并缓存到 SQLite 的 XAUUSD K 线
 - GET /                          首页
 - GET /api/data_dir              获取/设置数据文件夹路径
 - POST /api/data_dir             设置数据文件夹路径
@@ -12,19 +12,23 @@
 
 import os
 import sys
-import json
-import threading
-from typing import Optional
+from collections import OrderedDict
+from pathlib import Path
 
-from flask import Flask, render_template, jsonify, request, session
+import pandas as pd
+import threading
+
+from flask import Flask, render_template, jsonify, request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import config
 from src.local_data_loader import (
-    list_instruments, load_kline, iter_all_instruments,
+    list_instruments, load_kline, market_frame,
     TIMEFRAME_LABELS, pick_mtf_timeframes,
 )
+from src.market_store import DEFAULT_BARS, FIRST_TIME, PERIODS, SYMBOL, MarketStore
+from src.market_sync import MarketHub, MarketSync
 from src.sr_engine import (
     DIRECTION_LABELS, SREngine, attach_mtf, build_summary, get_calibration,
     get_prob_models,
@@ -65,14 +69,24 @@ def set_data_dir(path: str):
             pass  # 持久化失败不影响本次会话
 
 
-_ENGINE = SREngine()
+_market = MarketSync(
+    MarketStore(os.environ.get("DENSITY_SR_MARKET_DB", Path(_STATE_FILE).with_name("market.sqlite3"))),
+    MarketHub(os.environ.get("DENSITY_SR_HUB_URL", ""), os.environ.get("DENSITY_SR_HUB_TOKEN", "")),
+)
+_gold_results = OrderedDict()
+_result_lock = threading.Lock()
 
 
 def _kline_to_json(df, n_bars: int = 150) -> dict:
-    recent = df.tail(n_bars)
+    recent = df.tail(n_bars).copy()
+    dates = pd.DatetimeIndex(recent["date"])
+    dates = dates.tz_localize("Asia/Shanghai") if dates.tz is None else dates.tz_convert("Asia/Shanghai")
+    recent.index = dates.floor("s")
+    # Multiple records for one opening time represent the same chart candle.
+    recent = recent[recent.index.notna() & ~recent.index.duplicated(keep="last")].sort_index()
     return {
-        "dates": [d.strftime("%Y-%m-%d %H:%M") if hasattr(d, "hour") else d.strftime("%Y-%m-%d")
-                  for d in recent["date"].tolist()],
+        "time": [int(d.timestamp()) for d in recent.index],
+        "dates": recent.index.strftime("%Y-%m-%d %H:%M").tolist(),
         "open": [round(float(x), 4) for x in recent["open"].tolist()],
         "high": [round(float(x), 4) for x in recent["high"].tolist()],
         "low": [round(float(x), 4) for x in recent["low"].tolist()],
@@ -140,9 +154,101 @@ def _analyze_df(df, window: int, n_zones: int, symbol: str, tf: str,
     }
 
 
+def _gold_frame(rows):
+    return market_frame(pd.DataFrame.from_records(rows, columns=[
+        "time", "open", "high", "low", "close", "tick_volume",
+    ]), SYMBOL)
+
+
+def _gold_analysis(tf, frames, window, n_zones, direction):
+    # Candles are immutable. An insert in a selected window changes its endpoints or count.
+    signature = tuple((period, len(df), df["date"].iloc[0], df["date"].iloc[-1])
+                      for period, df in frames.items() if len(df) >= 60)
+    key = (tf, window, n_zones, direction, signature)
+    with _result_lock:
+        if key not in _gold_results:
+            neighbors = [{"tf": period, "df": df} for period, df in frames.items()
+                         if period != tf and len(df) >= 60]
+            _gold_results[key] = _analyze_df(frames[tf], window, n_zones, SYMBOL, tf,
+                                             mtf_frames=neighbors, direction=direction)
+            if len(_gold_results) > 32:
+                _gold_results.popitem(last=False)
+        _gold_results.move_to_end(key)
+        return _gold_results[key].copy()
+
+
+def _analyze_gold(tf, window, n_zones, use_mtf, direction, data_dir=None):
+    if tf not in PERIODS or request.args.get("symbol", SYMBOL) != SYMBOL:
+        return jsonify(error="黄金实盘仅支持 XAUUSD 和列表中的周期"), 400
+    now = int(_market.clock())
+    live = "start" not in request.args and "end" not in request.args
+    start = None
+    cutoff = now
+    if not live:
+        try:
+            start, cutoff = int(request.args["start"]), int(request.args["end"])
+            if not FIRST_TIME <= start < cutoff <= now:
+                raise ValueError
+        except (KeyError, ValueError):
+            return jsonify(error="请填写有效的历史起止时间，结束时间须晚于开始时间且不晚于当前时间"), 400
+
+    def load(period, until):
+        if data_dir is None:
+            rows, status, preview = _market.window(period, start, until, live=live, with_preview=period == tf)
+            return _gold_frame(rows), status, preview
+        frame = load_kline(data_dir, SYMBOL, period)
+        last_open = pd.Timestamp(until - PERIODS[period], unit="s", tz="Asia/Shanghai").tz_localize(None)
+        frame = frame[frame["date"] <= last_open]
+        if start is None:
+            frame = frame.tail(DEFAULT_BARS)
+        else:
+            first_open = pd.Timestamp(start, unit="s", tz="Asia/Shanghai").tz_localize(None)
+            frame = frame[frame["date"] >= first_open]
+        return frame, "local", None
+
+    df, status, preview = load(tf, cutoff)
+    frames = {tf: df}
+    statuses = {tf: status}
+    omitted = {}
+    last_close = (int(df["date"].iloc[-1].tz_localize("Asia/Shanghai").timestamp()) + PERIODS[tf]
+                  if len(df) else None)
+    if use_mtf and len(df) >= 60:
+        available = list(PERIODS) if data_dir is None else [
+            p for p in list_instruments(data_dir).get(SYMBOL, []) if p in PERIODS]
+        # Even when offline, every neighbor sees the same decision time as the main candle.
+        for period, _, _ in pick_mtf_timeframes(tf, available)[1:]:
+            frame, statuses[period], _ = load(period, last_close)
+            if len(frame) < 60:
+                omitted[period] = len(frame)
+            else:
+                frames[period] = frame
+
+    if len(df) < 60:
+        result = dict(stock_name=SYMBOL, stock_code=SYMBOL, data_bars=len(df),
+                      current_price=float(df["close"].iloc[-1]) if len(df) else None,
+                      change_pct=float(df["pct_chg"].iloc[-1]) if len(df) else None,
+                      n_zones=0, zones=[], mtf_zones=[], summary={}, engine={},
+                      message=f"数据不足，已收盘 {len(df)} 根，分析需要至少 60 根")
+    elif data_dir is not None:
+        result = _analyze_df(df, window, n_zones, SYMBOL, tf, direction=direction,
+                             mtf_frames=[{"tf": p, "df": fr} for p, fr in frames.items() if p != tf])
+    else:
+        result = _gold_analysis(tf, frames, window, n_zones, direction)
+    chart = _kline_to_json(df)
+    if live and preview:
+        chart["time"].append(preview["time"])
+        chart["dates"].append(pd.Timestamp(preview["time"], unit="s", tz="Asia/Shanghai").strftime("%Y-%m-%d %H:%M"))
+        for field in ("open", "high", "low", "close", "volume"):
+            chart[field].append(preview[field])
+    result.update(source="parquet" if data_dir is not None else "gold", tf=tf, tf_label=TIMEFRAME_LABELS.get(tf, tf),
+                  kline=chart, preview_time=preview["time"] if live and preview else None,
+                  last_close=last_close, sync_status=statuses, mtf_omitted=omitted)
+    return jsonify(result)
+
+
 @app.route("/")
 def index():
-    return render_template("index.html", mounted_data_dir=_MOUNTED_DATA_DIR)
+    return render_template("index.html", mounted_data_dir=_MOUNTED_DATA_DIR, gold_periods=list(PERIODS))
 
 
 @app.route("/api/data_dir", methods=["GET", "POST"])
@@ -197,12 +303,15 @@ def api_instruments():
 
 @app.route("/api/analyze")
 def api_analyze():
+    source = request.args.get("source", "parquet")
+    if source not in ("parquet", "gold"):
+        return jsonify(error="未知数据源"), 400
     data_dir = get_data_dir()
-    if not data_dir:
+    if source == "parquet" and not data_dir:
         return jsonify({"error": "请先选择数据文件夹"}), 400
 
     symbol = (request.args.get("symbol") or "").strip()
-    if not symbol:
+    if source == "parquet" and not symbol:
         return jsonify({"error": "请选择品种"}), 400
 
     tf = (request.args.get("tf") or "D1").strip().upper()
@@ -222,7 +331,12 @@ def api_analyze():
     window = max(10, min(window, 500))
     n_zones = max(1, min(n_zones, 8))
 
+    if source == "gold":
+        return _analyze_gold(tf, window, n_zones, use_mtf, direction)
+
     try:
+        if symbol == SYMBOL and tf in PERIODS and ("start" in request.args or "end" in request.args):
+            return _analyze_gold(tf, window, n_zones, use_mtf, direction, data_dir)
         df = load_kline(data_dir, symbol, tf)
     except FileNotFoundError as e:
         return jsonify({"error": str(e)}), 404
@@ -381,7 +495,7 @@ def health():
 
 if __name__ == "__main__":
     print("\n" + "=" * 60)
-    print("  支撑/阻力位检测 Web 应用（本地数据版）")
+    print("  支撑/阻力位检测 Web 应用")
     print("  访问: http://127.0.0.1:5000")
     print("=" * 60 + "\n")
     # 过滤 werkzeug 开发服务器启动时的 WARNING 提示（本地使用无需理会）

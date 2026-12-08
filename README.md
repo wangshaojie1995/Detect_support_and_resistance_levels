@@ -34,7 +34,7 @@
   - 守住概率（到达后在该位附近获得反应的概率）
   - 综合有效概率与历史分位档实测表现
 - **本地优先**
-  - 不依赖外部实时行情 API
+  - 黄金实盘通过 Futures Hub 订阅 XAUUSD，由 SQLite 长期保存已确认收盘的 K 线
   - 读取本地 parquet K 线文件，离线分析
 - **Web 界面**
   - 选择本地数据文件夹
@@ -72,6 +72,21 @@ docker compose ps          # 查看运行状态
 docker compose logs -f web # 查看日志
 docker compose down        # 停止服务，保留行情和目录设置
 ```
+
+## 黄金实盘
+
+在 Hub 管理后台打开「系统配置 → 秘钥 → 黄金行情分析只读令牌」，设置一个随机令牌。在分析项目的 `.env` 中填写相同的值以及 Hub 根地址，再运行 `docker compose up -d --build --wait`。
+
+```dotenv
+DENSITY_SR_HUB_URL=http://host.docker.internal:8888
+DENSITY_SR_HUB_TOKEN=填写在Hub中设置的令牌
+```
+
+上例适用于 Hub 与分析容器在同一台机器。远程 Hub 使用实际 HTTPS 根地址。令牌由 Flask 调用行情接口时发送。轮换时同步更新两端。原有 Sanctum 登录令牌也可访问这两个接口。
+
+选择「黄金实盘」后，最新行情默认打开 M5，按需准备各参与周期最近 900 根已收盘 K 线。选中「历史区间」可输入北京时间的起止时刻。历史窗口包含开盘时间达到起点、且已在截止时刻收盘的 K 线。页面活跃时自动续订和补取缺口。正在形成的一根仅供图表预览。页面显示最后收盘时刻、同步进度以及未参与共振的周期。概率模型使用股票样本校准。
+
+SQLite 数据库位于持久卷的 `/var/lib/density-sr/market.sqlite3`，以 UTC 秒保存开盘时间和已确认覆盖区间。重建容器保留历史，离线时可以分析已保存的数据。
 
 ## 快速开始
 
@@ -154,7 +169,7 @@ python scripts/run_eval.py
 
 - **后端**：Python + Flask
 - **核心算法**：Pandas / NumPy / SciPy
-- **前端**：原生 HTML + Plotly
+- **前端**使用原生 HTML 和 TradingView Lightweight Charts 5.3.0。价格走势使用官方蜡烛图、EMA20、成交量副图和支撑阻力价格带。图表脚本随应用本地分发。[TradingView Lightweight Charts](https://tradingview.github.io/lightweight-charts/)
 - **数据格式**：Parquet
 
 ## 开源许可

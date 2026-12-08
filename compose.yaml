@@ -7,6 +7,11 @@ services:
       context: .
       args:
         PIP_INDEX_URL: ${DENSITY_SR_PIP_INDEX_URL:-https://pypi.org/simple}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DENSITY_SR_HUB_URL: ${DENSITY_SR_HUB_URL:-}
+      DENSITY_SR_HUB_TOKEN: ${DENSITY_SR_HUB_TOKEN:-}
     restart: unless-stopped
     ports:
       - "0.0.0.0:${DENSITY_SR_PORT:-5000}:5000"

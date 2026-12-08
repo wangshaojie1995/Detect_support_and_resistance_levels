@@ -17,4 +17,5 @@ out/prob_exp/
 
 # Web 应用本地状态（数据文件夹路径记忆）
 .data_dir.txt
+market.sqlite3*
 .env
