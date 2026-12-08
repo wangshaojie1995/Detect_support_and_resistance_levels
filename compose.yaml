@@ -2,6 +2,7 @@ name: density-sr
 
 services:
   web:
+    container_name: density-sr
     build:
       context: .
       args:
