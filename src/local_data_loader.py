@@ -212,7 +212,7 @@ def load_kline(data_dir: str, symbol: str, tf: str) -> pd.DataFrame:
     return market_frame(pd.read_parquet(path), path)
 
 
-def market_frame(df: pd.DataFrame, source: str) -> pd.DataFrame:
+def market_frame(df: pd.DataFrame, source: str, *, include_zero_volume: bool = False) -> pd.DataFrame:
     """Normalize MT5 Parquet and confirmed Hub candles for the same engine."""
 
     # 兼容列名：tick_volume → volume
@@ -244,7 +244,9 @@ def market_frame(df: pd.DataFrame, source: str) -> pd.DataFrame:
 
     # 过滤无效行
     df = df.dropna(subset=required)
-    df = df[df["volume"] > 0].copy()
+    if not include_zero_volume:
+        df = df[df["volume"] > 0]
+    df = df.copy()
 
     df = df.sort_values("date").reset_index(drop=True)
     # 可选字段填充（density_analyzer 不强制要求）

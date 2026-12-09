@@ -626,7 +626,7 @@
       <div class="legend-inline">
         <span><i class="swatch" style="background:var(--support-bg)"></i>支撑区</span>
         <span><i class="swatch" style="background:var(--resistance-bg)"></i>压力区</span>
-        <span><i class="swatch current"></i>当前价</span>
+        <span><i class="swatch current"></i><span id="referenceLabel">当前价</span></span>
         <span><i class="swatch ema"></i>EMA20</span>
       </div>
       <div id="chartReadout"></div>
@@ -639,7 +639,7 @@
       <table class="detail" id="zoneTable">
         <thead><tr>
           <th>类型</th><th>中心价</th><th>价格带</th><th>带宽</th>
-          <th>距现价</th>
+          <th id="distanceLabel">距现价</th>
           <th title="未来40个交易日内，价格走到这个位的概率">触及概率</th>
           <th title="价格走到这个位后反弹（而非跌穿）的概率">守住概率</th>
           <th>历史被测试</th>
@@ -661,6 +661,7 @@
 
 </div>
 
+<script src="{{ url_for('static', filename='gold-viewport.js') }}"></script>
 <script>
 const $ = s => document.querySelector(s);
 const fmt = (n, d=2) => n==null||isNaN(n) ? '—' : Number(n).toLocaleString('zh-CN',{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -762,7 +763,7 @@ function fillTfSelect(tfs){
 }
 
 let activeAnalysis;
-let refreshTimer;
+let goldView;
 const goldPeriods = {{ gold_periods | tojson }};
 const syncLabels = {
   local:'本地历史已覆盖', ready:'行情已同步', syncing:'正在补取历史',
@@ -778,7 +779,6 @@ const beijingFormatter = new Intl.DateTimeFormat('zh-CN', {
 });
 const beijingTime = seconds => beijingFormatter.format(seconds * 1000);
 function cancelAnalysis(){
-  clearTimeout(refreshTimer);
   activeAnalysis?.abort();
   stopLoading();
 }
@@ -796,7 +796,11 @@ function rangeFields(){
 }
 function selectSource(){
   cancelAnalysis();
+  goldView?.dispose();
+  goldView = null;
   const gold = $('#sourceSel').value === 'gold';
+  $('#referenceLabel').textContent = gold ? '窗口收盘价' : '当前价';
+  $('#distanceLabel').textContent = gold ? '距窗口收盘价' : '距现价';
   $('#dirField').hidden = $('#browseDirBtn').hidden = $('#windowField').hidden = $('#analyzeAllBtn').hidden = gold;
   $('#rangeField').hidden = $('#goldStatus').hidden = !gold;
   $('#dirStatus').style.display = $('#detailWrap').style.display = $('#summaryWrap').style.display = 'none';
@@ -824,50 +828,61 @@ function selectSource(){
     }).catch(e=>showError(e.message));
   }
 }
-async function analyze(background = false){
+async function analyze(){
+  const source = $('#sourceSel').value, symbol = $('#symbolSel').value;
+  if (!symbol){ cancelAnalysis(); showError('请选择品种'); return; }
+  const tf = $('#tfSel').value;
+  let dates = null;
+  if (!$('#rangeField').hidden && $('#rangeMode').value === 'history'){
+    const timestamp = id => Date.parse($(id).value + ':00+08:00') / 1000;
+    const start = timestamp('#rangeFrom'), end = timestamp('#rangeTo');
+    if (!(start < end && end <= Date.now()/1000)){
+      cancelAnalysis();
+      if (source === 'gold'){
+        goldView?.dispose();
+        goldView = null;
+        $('#detailWrap').style.display = 'none';
+      }
+      showError('请检查北京时间起止范围');
+      return;
+    }
+    dates = {start, end};
+  }
+  if (source === 'gold'){
+    if (goldView && goldView.tf === tf && goldView.dates?.start === dates?.start && goldView.dates?.end === dates?.end){
+      goldView.rangeChanged();
+      return;
+    }
+    goldView?.dispose();
+    marketChart?.chart.remove();
+    marketChart = null;
+    showError('');
+    $('#detailWrap').style.display = 'block';
+    goldView = new GoldViewport(tf, dates);
+    goldView.loadCandles();
+    return;
+  }
   cancelAnalysis();
   const controller = new AbortController();
   activeAnalysis = controller;
-  const source = $('#sourceSel').value, symbol = $('#symbolSel').value;
-  const gold = source === 'gold', latest = $('#rangeMode').value === 'latest';
-  if (!symbol){ showError('请选择品种'); return; }
   const params = new URLSearchParams({
-    source, symbol, tf:$('#tfSel').value, window:$('#windowSel').value,
-    n_zones:$('#zonesSel').value, mtf:String($('#mtfChk').checked), direction:$('#dirSel').value
+    source, symbol, tf, window:$('#windowSel').value, ...analysisOptions(), ...dates
   });
-  if (!$('#rangeField').hidden && !latest){
-    const timestamp = id => Date.parse($(id).value + ':00+08:00') / 1000;
-    const start = timestamp('#rangeFrom'), end = timestamp('#rangeTo');
-    if (!(start < end && end <= Date.now()/1000)){ showError('请检查北京时间起止范围'); return; }
-    params.set('start', String(start)); params.set('end', String(end));
-  }
-  if (!background) startLoading(['正在读取 K 线…','正在分析收盘行情…']);
-  let retry = gold && latest;
+  startLoading(['正在读取 K 线…','正在分析收盘行情…']);
   try {
     const response = await fetch('/api/analyze?' + params, {signal:controller.signal});
     const d = await response.json();
     if (controller.signal.aborted) return;
     if (d.error) throw new Error(d.error);
     showError(d.message || '');
-    if (gold){
-      const states = Object.entries(d.sync_status);
-      $('#goldStatus').textContent = states.map(([p,state])=>p+' · '+(syncLabels[state] || state)).join('　');
-      $('#dirDot').classList.toggle('off', d.sync_status[d.tf] !== 'ready');
-      const missing = Object.entries(d.mtf_omitted).map(([p,count])=>p+'（'+count+' 根）');
-      if (missing.length) $('#goldStatus').textContent += '　未参与共振：' + missing.join('、');
-      retry ||= states.some(([,state])=>['syncing','source_changed','waiting_for_bars','waiting_for_subscription','hub_unreachable','hub_busy'].includes(state));
-    }
-    const chartKey = JSON.stringify([source, gold ? null : $('#dirInput').value, symbol, d.tf, params.get('start'), params.get('end')]);
+    const chartKey = JSON.stringify([source, $('#dirInput').value, symbol, d.tf, params.get('start'), params.get('end')]);
     renderDetail(d, chartKey);
     currentSymbol = symbol;
     document.querySelectorAll('#summaryTable tbody tr').forEach(tr => tr.classList.remove('active'));
   } catch(e) {
     if (!controller.signal.aborted) showError('请求失败：'+e.message);
   } finally {
-    if (!controller.signal.aborted){
-      stopLoading();
-      if (retry && !document.hidden) refreshTimer = setTimeout(()=>analyze(true), 5000);
-    }
+    if (!controller.signal.aborted) stopLoading();
   }
 }
 $('#sourceSel').addEventListener('change', selectSource);
@@ -880,9 +895,13 @@ for (const id of ['#tfSel','#zonesSel','#dirSel','#mtfChk','#rangeFrom','#rangeT
 }
 $('#analyzeBtn').addEventListener('click', ()=>analyze());
 document.addEventListener('visibilitychange', ()=>{
-  if ($('#sourceSel').value !== 'gold') return;
-  if (document.hidden) cancelAnalysis(); else analyze(true);
+  if (!goldView) return;
+  if (document.hidden) goldView.pause(); else goldView.resume();
 });
+
+function analysisOptions(){
+  return {n_zones:$('#zonesSel').value, mtf:String($('#mtfChk').checked), direction:$('#dirSel').value};
+}
 
 /* ---------- Analyze all ---------- */
 $('#analyzeAllBtn').addEventListener('click', () => {
@@ -1010,6 +1029,12 @@ $('#summaryTable tbody').addEventListener('click', e => {
 
 /* ---------- Detail render ---------- */
 function renderDetail(d, chartKey){
+  renderPanels(d);
+  $('#chartHint').textContent = `${d.stock_name} · ${d.tf_label||d.tf} · 现价 ${fmtPrice(d.current_price)}`;
+  drawMainChart(d, chartKey);
+}
+
+function renderPanels(d){
   $('#detailWrap').style.display='block';
   $('#detailWrap').classList.add('show');
   $('#sName').textContent = d.stock_name;
@@ -1020,15 +1045,12 @@ function renderDetail(d, chartKey){
   chg.className = 'chg-badge ' + (cp>=0?'up':'down');
   $('#sMeta').textContent = `关键位 ${d.n_zones} · 样本 ${d.data_bars} 条`;
   if ('last_close' in d) $('#sMeta').textContent += ' · 最后收盘（北京时间）' + (d.last_close ? beijingTime(d.last_close) : '—');
-  $('#chartHint').textContent = `${d.stock_name} · ${d.tf_label||d.tf} · 现价 ${fmtPrice(d.current_price)}`;
-
-  if (d.preview_time) $('#chartHint').textContent += ' · 最后一根为形成中预览';
   const sm = d.summary || {};
   const eng = d.engine || {};
   const nz = sm.nearest;
 
-  $('#gSummary').textContent = sm.headline || '';
-  $('#gDir').textContent = sm.direction_label || '只做多';
+  $('#gSummary').textContent = sm.headline || (d.scope === 'viewport' ? d.message : '') || '';
+  $('#gDir').textContent = sm.direction_label || (d.scope === 'viewport' ? $('#dirSel').selectedOptions[0].text : '只做多');
 
   const setProb = (id, p) => {
     const el = $('#'+id);
@@ -1052,10 +1074,12 @@ function renderDetail(d, chartKey){
   $('#kZones').textContent = d.zones.length + ' 个';
   $('#kAtr').textContent = eng.atr_pct != null ? fmt(eng.atr_pct)+'%' : '—';
 
-  drawMainChart(d, chartKey);
   renderZoneTable(d.zones, eng);
   if ('last_close' in d) $('#zoneNote').textContent = '触及和守住概率使用股票样本校准。黄金行情按所选周期的已收盘 K 线分析。';
-  renderCaveat(sm, eng);
+  if (d.message && d.scope === 'viewport'){
+    $('#zoneTable tbody td').textContent = d.message;
+    $('#caveatBox').replaceChildren();
+  } else renderCaveat(sm, eng);
 }
 
 // 多周期关键位颜色映射（周期 -> 背景色/边框色）
@@ -1074,7 +1098,8 @@ const TF_ZONE_COLORS = {
 let marketChart;
 
 function showCandleValues(state){
-  const bar = state.bars.find(b => b.time === state.hoverTime) || state.bars.at(-1);
+  const bar = state.bars.find(b => b.time === state.hoverTime)
+    || ('visibleLast' in state ? state.visibleLast : state.bars.at(-1));
   const readout = $('#chartReadout');
   if (!bar){
     readout.textContent = '暂无 K 线数据';
@@ -1083,7 +1108,7 @@ function showCandleValues(state){
   readout.textContent = [
     beijingTime(bar.time), '开 ' + fmtPrice(bar.open), '高 ' + fmtPrice(bar.high),
     '低 ' + fmtPrice(bar.low), '收 ' + fmtPrice(bar.close), '量 ' + fmt(bar.volume, 0),
-    'EMA20 ' + fmtPrice(bar.ema)
+    'EMA20 ' + fmtPrice(state.visibleEma ? state.visibleEma.get(bar.time) : bar.ema)
   ].join('　');
 }
 
@@ -1155,6 +1180,33 @@ function updatePriceBands(state, d, times, priceFormat){
   }
 }
 
+function volumePoint(b){
+  return {time:b.time, value:b.volume, color:b.close >= b.open ? 'rgba(74,222,128,0.5)' : 'rgba(248,113,113,0.5)'};
+}
+
+function chartPriceFormat(state, price){
+  const precision = pricePrecision(price ?? 10);
+  const priceFormat = {type:'price', precision, minMove:10 ** -precision};
+  if (state.precision !== precision){
+    state.candles.applyOptions({priceFormat});
+    state.ema.applyOptions({priceFormat});
+    state.precision = precision;
+  }
+  return priceFormat;
+}
+
+function referenceLine(state, price, title){
+  if (price != null){
+    if (state.currentPrice) state.currentPrice.applyOptions({price, title});
+    else state.currentPrice = state.candles.createPriceLine({price, title,
+      color:getComputedStyle(document.documentElement).getPropertyValue('--gold').trim(),
+      lineWidth:1, lineStyle:LightweightCharts.LineStyle.Dashed});
+  } else if (state.currentPrice){
+    state.candles.removePriceLine(state.currentPrice);
+    state.currentPrice = null;
+  }
+}
+
 function drawMainChart(d, chartKey){
   const state = marketChart ||= initMarketChart();
   const {chart, candles, ema, volume} = state;
@@ -1162,55 +1214,27 @@ function drawMainChart(d, chartKey){
   const bars = k.time.map((time, i) => ({
     time, open:k.open[i], high:k.high[i], low:k.low[i], close:k.close[i], volume:k.volume[i], ema:averages[i]
   }));
-  const volumePoint = b => ({time:b.time, value:b.volume, color:b.close >= b.open ? 'rgba(74,222,128,0.5)' : 'rgba(248,113,113,0.5)'});
   const emaPoint = b => ({time:b.time, value:b.ema});
-  const precision = pricePrecision(d.current_price ?? bars.at(-1)?.close ?? 10);
-  const priceFormat = {type:'price', precision, minMove:10 ** -precision};
-  if (state.precision !== precision){
-    candles.applyOptions({priceFormat});
-    ema.applyOptions({priceFormat});
-    state.precision = precision;
-  }
+  const priceFormat = chartPriceFormat(state, d.current_price ?? bars.at(-1)?.close);
   const scale = chart.timeScale(), previous = state.bars;
   const newView = state.key !== chartKey || !previous.length;
   const range = scale.getVisibleRange(), logical = scale.getVisibleLogicalRange();
   const nearLatest = logical && logical.to >= previous.length - 1;
-  // Confirmed gold candles are immutable. An update within the same window only changes its preview.
-  const sameWindow = !newView && d.source === 'gold' && d.last_close === state.lastClose
-    && bars.length === previous.length && bars[0].time === previous[0].time && bars.at(-1).time === previous.at(-1).time;
   state.bars = bars;
-  if (sameWindow){
-    if (d.preview_time != null){
-      const bar = bars.at(-1);
-      candles.update(bar);
-      volume.update(volumePoint(bar));
-      if (bar.ema != null) ema.update(emaPoint(bar));
-    }
-  } else {
-    candles.setData(bars);
-    volume.setData(bars.map(volumePoint));
-    ema.setData(bars.filter(b => b.ema != null).map(emaPoint));
-  }
+  candles.setData(bars);
+  volume.setData(bars.map(volumePoint));
+  ema.setData(bars.filter(b => b.ema != null).map(emaPoint));
   updatePriceBands(state, d, k.time, priceFormat);
-  if (d.current_price != null){
-    if (state.currentPrice) state.currentPrice.applyOptions({price:d.current_price});
-    else state.currentPrice = candles.createPriceLine({price:d.current_price, title:'当前价',
-      color:getComputedStyle(document.documentElement).getPropertyValue('--gold').trim(),
-      lineWidth:1, lineStyle:LightweightCharts.LineStyle.Dashed});
-  } else if (state.currentPrice){
-    candles.removePriceLine(state.currentPrice);
-    state.currentPrice = null;
-  }
+  referenceLine(state, d.current_price, '当前价');
   if (newView){
     state.hoverTime = null;
     scale.applyOptions({timeVisible:/^(M\d+|H\d+)$/.test(d.tf)});
     chart.priceScale('right').applyOptions({autoScale:true});
     if (bars.length) scale.fitContent();
-  } else if (!sameWindow && bars.length && range && !nearLatest){
+  } else if (bars.length && range && !nearLatest){
     scale.setVisibleRange(range);
   }
   state.key = chartKey;
-  state.lastClose = d.last_close;
   showCandleValues(state);
 }
 

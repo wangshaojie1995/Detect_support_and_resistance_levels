@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from src.market_store import FIRST_TIME, PERIODS, SYMBOL
+from src.market_store import DEFAULT_BARS, FIRST_TIME, PAGE_SIZE, PERIODS, SYMBOL
 
 
 class HubError(Exception):
@@ -86,6 +86,12 @@ def identity(feed):
     return feed.get("source_id"), feed.get("lease_id")
 
 
+def closed_open_end(period, cutoff):
+    # Exclusive upper bound on closed opening times. MT5 periods start on whole
+    # minutes, including broker-shifted H4 and D1.
+    return (cutoff - PERIODS[period]) // 60 * 60 + 1
+
+
 class MarketSync:
     def __init__(self, store, hub, clock=time.time):
         self.store = store
@@ -101,7 +107,8 @@ class MarketSync:
         now = self.clock()
         key = (period, with_preview)
         cached = self.latest.get(key)
-        if cached and now - cached[0] < (5 if with_preview else 25):
+        if (cached and now - cached[0] < (5 if with_preview else 25)
+                and (not cached[2] or now < cached[2]["time"] + PERIODS[period])):
             return cached[1], cached[2]
         renew = now >= self.renewed.get(period, 0)
         feed = self.hub.request(period, subscribe=renew, closed=not with_preview)
@@ -163,20 +170,40 @@ class MarketSync:
         start, end = page["covered_from"], page["covered_to"]
         bars = checked_bars(feed)
         complete = page.get("complete")
-        if (not FIRST_TIME <= start < end == before or type(complete) is not bool or len(bars) > 300
+        if (not FIRST_TIME <= start < end == before or type(complete) is not bool or len(bars) > PAGE_SIZE
                 or (complete and start != FIRST_TIME)
-                or (not complete and (len(bars) != 300 or bars[0]["time"] != start))
+                or (not complete and (len(bars) != PAGE_SIZE or bars[0]["time"] != start))
                 or any(not start <= b["time"] < end or b["time"] + PERIODS[period] > self.clock() for b in bars)):
             raise HubError("invalid_response")
         self.store.save(period, account, bars, (start, end))
         pending.pop(before, None)
         return "ready"
 
-    def window(self, period, start, cutoff, *, live=False, with_preview=True):
-        # MT5 periods open on whole minutes, including broker-shifted H4 and D1.
-        end = (cutoff - PERIODS[period]) // 60 * 60 + 1
-        if not live and self.store.gap(period, start, end) is None:
-            return self.store.rows(period, start, end), "local", None
+    def history_page(self, period, before):
+        before = min(before, closed_open_end(period, int(self.clock())))
+        page = self.store.history_page(period, before)
+        if page is not None:
+            return *page, "local"
+        if not self.locks[period].acquire(blocking=False):
+            return [], before, "syncing"
+        try:
+            page = self.store.history_page(period, before)
+            if page is not None:
+                return *page, "local"
+            status = self._history(period, before)
+            page = self.store.history_page(period, before)
+            if page is not None:
+                return *page, status
+            return [], before, status
+        except HubError as exc:
+            return [], before, str(exc)
+        finally:
+            self.locks[period].release()
+
+    def window(self, period, start, cutoff, *, live=False, with_preview=True, limit=DEFAULT_BARS):
+        end = closed_open_end(period, cutoff)
+        if not live and self.store.gap(period, start, end, limit) is None:
+            return self.store.rows(period, start, end, limit), "local", None
         status = "local"
         preview = None
         if self.locks[period].acquire(blocking=False):
@@ -184,7 +211,7 @@ class MarketSync:
                 if live:
                     status, preview = self._live(period, with_preview)
                 for _ in range(8):
-                    gap = self.store.gap(period, start, end)
+                    gap = self.store.gap(period, start, end, limit)
                     if not gap:
                         break
                     pending = self.pending[period]
@@ -198,7 +225,7 @@ class MarketSync:
                     if status == "local":
                         status = "ready"
                 else:
-                    if self.store.gap(period, start, end):
+                    if self.store.gap(period, start, end, limit):
                         status = "syncing"
             except HubError as exc:
                 status = str(exc)
@@ -206,4 +233,4 @@ class MarketSync:
                 self.locks[period].release()
         else:
             status = "syncing"
-        return self.store.rows(period, start, end), status, preview
+        return self.store.rows(period, start, end, limit), status, preview

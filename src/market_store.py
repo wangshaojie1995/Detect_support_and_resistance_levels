@@ -9,6 +9,7 @@ PERIODS = {"M1": 60, "M3": 180, "M5": 300, "M15": 900, "M30": 1800,
            "H1": 3600, "H4": 14400, "D1": 86400}
 FIRST_TIME = 946684800  # First timestamp accepted by the Hub chart API.
 DEFAULT_BARS = 900
+PAGE_SIZE = 300
 
 
 class MarketStore:
@@ -81,14 +82,14 @@ class MarketStore:
             for start, end in merged:
                 self._cover(db, period, start, end)
 
-    def gap(self, period, start, end):
+    def gap(self, period, start, end, limit=DEFAULT_BARS):
         """Rightmost missing [start, end), or None when the requested window is proven."""
         with closing(self._connect()) as db:
             if start is None:
                 oldest = db.execute("""
                     SELECT time FROM candles WHERE symbol=? AND period=? AND time<?
                     ORDER BY time DESC LIMIT 1 OFFSET ?
-                """, (SYMBOL, period, end, DEFAULT_BARS - 1)).fetchone()
+                """, (SYMBOL, period, end, limit - 1)).fetchone()
                 start = oldest["time"] if oldest else FIRST_TIME
             if start >= end:
                 return None
@@ -103,12 +104,34 @@ class MarketStore:
                     return None
             return (start, end)
 
-    def rows(self, period, start, end):
-        limit = DEFAULT_BARS if start is None else -1
+    @staticmethod
+    def _rows(db, period, start, end, limit):
+        rows = db.execute("""
+            SELECT time, open, high, low, close, tick_volume FROM candles
+            WHERE symbol=? AND period=? AND time>=? AND time<?
+            ORDER BY time DESC LIMIT ?
+        """, (SYMBOL, period, start, end, limit))
+        return [dict(row) for row in rows][::-1]
+
+    def rows(self, period, start, end, limit=DEFAULT_BARS):
         with closing(self._connect()) as db:
-            rows = db.execute("""
-                SELECT time, open, high, low, close, tick_volume FROM candles
-                WHERE symbol=? AND period=? AND time>=? AND time<?
-                ORDER BY time DESC LIMIT ?
-            """, (SYMBOL, period, FIRST_TIME if start is None else start, end, limit))
-            return [dict(row) for row in rows][::-1]
+            return self._rows(db, period, FIRST_TIME if start is None else start, end,
+                              limit if start is None else -1)
+
+    def history_page(self, period, before):
+        """Read at most one page from the proven interval immediately left of the cursor."""
+        if before <= FIRST_TIME:
+            return [], None
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            coverage = db.execute("""
+                SELECT start FROM coverage WHERE symbol=? AND period=? AND start<? AND end>=?
+                ORDER BY start DESC LIMIT 1
+            """, (SYMBOL, period, before, before)).fetchone()
+            if coverage is None:
+                return None
+            start = coverage["start"]
+            rows = self._rows(db, period, start, before, PAGE_SIZE + 1)
+            if len(rows) > PAGE_SIZE:
+                return rows[1:], rows[1]["time"]
+            return rows, start if start > FIRST_TIME else None

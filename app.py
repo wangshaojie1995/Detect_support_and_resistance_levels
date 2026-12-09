@@ -6,6 +6,7 @@
 - GET /api/data_dir              获取/设置数据文件夹路径
 - POST /api/data_dir             设置数据文件夹路径
 - GET /api/instruments           列出当前数据文件夹内全部品种及可用周期
+- GET /api/gold/candles          黄金图表最新行情、日期定位与历史分页
 - GET /api/analyze               单品种分析
 - GET /api/analyze_all           一键分析全部品种（返回汇总）
 """
@@ -27,8 +28,8 @@ from src.local_data_loader import (
     list_instruments, load_kline, market_frame,
     TIMEFRAME_LABELS, pick_mtf_timeframes,
 )
-from src.market_store import DEFAULT_BARS, FIRST_TIME, PERIODS, SYMBOL, MarketStore
-from src.market_sync import MarketHub, MarketSync
+from src.market_store import DEFAULT_BARS, FIRST_TIME, PAGE_SIZE, PERIODS, SYMBOL, MarketStore
+from src.market_sync import MarketHub, MarketSync, closed_open_end
 from src.sr_engine import (
     DIRECTION_LABELS, SREngine, attach_mtf, build_summary, get_calibration,
     get_prob_models,
@@ -154,17 +155,17 @@ def _analyze_df(df, window: int, n_zones: int, symbol: str, tf: str,
     }
 
 
-def _gold_frame(rows):
+def _gold_frame(rows, *, include_zero_volume=False):
     return market_frame(pd.DataFrame.from_records(rows, columns=[
         "time", "open", "high", "low", "close", "tick_volume",
-    ]), SYMBOL)
+    ]), SYMBOL, include_zero_volume=include_zero_volume)
 
 
-def _gold_analysis(tf, frames, window, n_zones, direction):
+def _gold_analysis(tf, frames, window, n_zones, direction, viewport=False):
     # Candles are immutable. An insert in a selected window changes its endpoints or count.
     signature = tuple((period, len(df), df["date"].iloc[0], df["date"].iloc[-1])
                       for period, df in frames.items() if len(df) >= 60)
-    key = (tf, window, n_zones, direction, signature)
+    key = (tf, window, n_zones, direction, viewport, signature)
     with _result_lock:
         if key not in _gold_results:
             neighbors = [{"tf": period, "df": df} for period, df in frames.items()
@@ -177,25 +178,70 @@ def _gold_analysis(tf, frames, window, n_zones, direction):
         return _gold_results[key].copy()
 
 
-def _analyze_gold(tf, window, n_zones, use_mtf, direction, data_dir=None):
+def _gold_range(now):
+    if "start" not in request.args and "end" not in request.args:
+        return None, now
+    start, end = int(request.args["start"]), int(request.args["end"])
+    if not FIRST_TIME <= start < end <= now:
+        raise ValueError
+    return start, end
+
+
+@app.get("/api/gold/candles")
+def api_gold_candles():
+    tf = request.args.get("tf", "M5").strip().upper()
     if tf not in PERIODS or request.args.get("symbol", SYMBOL) != SYMBOL:
         return jsonify(error="黄金实盘仅支持 XAUUSD 和列表中的周期"), 400
     now = int(_market.clock())
-    live = "start" not in request.args and "end" not in request.args
-    start = None
-    cutoff = now
-    if not live:
-        try:
-            start, cutoff = int(request.args["start"]), int(request.args["end"])
-            if not FIRST_TIME <= start < cutoff <= now:
+    before = None
+    preview = None
+    try:
+        start, end = _gold_range(now)
+        if "before" in request.args:
+            before = int(request.args["before"])
+            if start is not None or not FIRST_TIME <= before <= now:
                 raise ValueError
-        except (KeyError, ValueError):
-            return jsonify(error="请填写有效的历史起止时间，结束时间须晚于开始时间且不晚于当前时间"), 400
+    except (KeyError, ValueError):
+        return jsonify(error="请填写有效的北京时间起止范围或单独使用历史游标"), 400
+    if before is not None:
+        candles, cursor, status = _market.history_page(tf, before)
+        bounds = {"before": before}
+    else:
+        candles, status, preview = _market.window(tf, start, end, live=start is None, limit=PAGE_SIZE)
+        bounds = {"start": start, "end": end}
+        # A date jump may begin in a confirmed trading break. Continue from that
+        # selection boundary even if the chart is empty.
+        cursor = start
+        if cursor is None:
+            cursor = candles[0]["time"] if candles else closed_open_end(tf, end)
+        if cursor <= FIRST_TIME:
+            cursor = None
+    for bar in candles:
+        bar["volume"] = bar.pop("tick_volume")
+        bar["forming"] = False
+    if preview:
+        bar = {field: preview[field] for field in ("time", "open", "high", "low", "close", "volume")}
+        candles.append(dict(bar, forming=True))
+    return jsonify(tf=tf, period_seconds=PERIODS[tf], candles=candles, next_before=cursor,
+                   sync_status=status, **bounds)
+
+
+def _analyze_gold(tf, window, n_zones, use_mtf, direction, data_dir=None, *, viewport=False):
+    if tf not in PERIODS or request.args.get("symbol", SYMBOL) != SYMBOL:
+        return jsonify(error="黄金实盘仅支持 XAUUSD 和列表中的周期"), 400
+    now = int(_market.clock())
+    try:
+        start, cutoff = _gold_range(now)
+        if viewport and start is None:
+            raise ValueError
+    except (KeyError, ValueError):
+        return jsonify(error="请填写有效的历史起止时间，结束时间须晚于开始时间且不晚于当前时间"), 400
+    live = start is None
 
     def load(period, until):
         if data_dir is None:
             rows, status, preview = _market.window(period, start, until, live=live, with_preview=period == tf)
-            return _gold_frame(rows), status, preview
+            return _gold_frame(rows, include_zero_volume=viewport), status, preview
         frame = load_kline(data_dir, SYMBOL, period)
         last_open = pd.Timestamp(until - PERIODS[period], unit="s", tz="Asia/Shanghai").tz_localize(None)
         frame = frame[frame["date"] <= last_open]
@@ -217,7 +263,7 @@ def _analyze_gold(tf, window, n_zones, use_mtf, direction, data_dir=None):
             p for p in list_instruments(data_dir).get(SYMBOL, []) if p in PERIODS]
         # Even when offline, every neighbor sees the same decision time as the main candle.
         for period, _, _ in pick_mtf_timeframes(tf, available)[1:]:
-            frame, statuses[period], _ = load(period, last_close)
+            frame, statuses[period], _ = load(period, cutoff if viewport else last_close)
             if len(frame) < 60:
                 omitted[period] = len(frame)
             else:
@@ -233,16 +279,22 @@ def _analyze_gold(tf, window, n_zones, use_mtf, direction, data_dir=None):
         result = _analyze_df(df, window, n_zones, SYMBOL, tf, direction=direction,
                              mtf_frames=[{"tf": p, "df": fr} for p, fr in frames.items() if p != tf])
     else:
-        result = _gold_analysis(tf, frames, window, n_zones, direction)
+        result = _gold_analysis(tf, frames, window, n_zones, direction, viewport)
+    result.update(source="parquet" if data_dir is not None else "gold", tf=tf, tf_label=TIMEFRAME_LABELS.get(tf, tf),
+                  last_close=last_close, sync_status=statuses, mtf_omitted=omitted)
+    if viewport:
+        if len(df) < 60:
+            result["message"] = f"已收盘 {len(df)} 根，缩小图表以查看更多 K 线（至少 60 根）"
+        first_open = int(df["date"].iloc[0].tz_localize("Asia/Shanghai").timestamp()) if len(df) else None
+        result.update(scope="viewport", start=start, end=cutoff, first_open=first_open)
+        return jsonify(result)
     chart = _kline_to_json(df)
     if live and preview:
         chart["time"].append(preview["time"])
         chart["dates"].append(pd.Timestamp(preview["time"], unit="s", tz="Asia/Shanghai").strftime("%Y-%m-%d %H:%M"))
         for field in ("open", "high", "low", "close", "volume"):
             chart[field].append(preview[field])
-    result.update(source="parquet" if data_dir is not None else "gold", tf=tf, tf_label=TIMEFRAME_LABELS.get(tf, tf),
-                  kline=chart, preview_time=preview["time"] if live and preview else None,
-                  last_close=last_close, sync_status=statuses, mtf_omitted=omitted)
+    result.update(kline=chart, preview_time=preview["time"] if live and preview else None)
     return jsonify(result)
 
 
@@ -303,7 +355,10 @@ def api_instruments():
 
 @app.route("/api/analyze")
 def api_analyze():
-    source = request.args.get("source", "parquet")
+    viewport = request.args.get("scope") == "viewport"
+    source = request.args.get("source", "gold" if viewport else "parquet")
+    if viewport and source != "gold":
+        return jsonify(error="可见范围分析仅支持黄金实盘"), 400
     if source not in ("parquet", "gold"):
         return jsonify(error="未知数据源"), 400
     data_dir = get_data_dir()
@@ -314,7 +369,7 @@ def api_analyze():
     if source == "parquet" and not symbol:
         return jsonify({"error": "请选择品种"}), 400
 
-    tf = (request.args.get("tf") or "D1").strip().upper()
+    tf = (request.args.get("tf") or ("M5" if viewport else "D1")).strip().upper()
     try:
         window = int(request.args.get("window", config.DEFAULT_WINDOW))
     except ValueError:
@@ -332,7 +387,7 @@ def api_analyze():
     n_zones = max(1, min(n_zones, 8))
 
     if source == "gold":
-        return _analyze_gold(tf, window, n_zones, use_mtf, direction)
+        return _analyze_gold(tf, window, n_zones, use_mtf, direction, viewport=viewport)
 
     try:
         if symbol == SYMBOL and tf in PERIODS and ("start" in request.args or "end" in request.args):

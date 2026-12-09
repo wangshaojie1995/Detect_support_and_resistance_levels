@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pandas as pd
 
 import app
-from src.market_store import DEFAULT_BARS, FIRST_TIME, PERIODS, MarketStore
+from src.market_store import DEFAULT_BARS, FIRST_TIME, PAGE_SIZE, PERIODS, MarketStore
 from src.market_sync import HubError, MarketSync
 
 
@@ -86,6 +86,149 @@ class GoldMarketTest(unittest.TestCase):
             res = client.get("/api/analyze", query_string={**query, **params})
         self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
         return res.get_json()
+
+    def chart(self, **params):
+        with app.app.test_client() as client:
+            res = client.get("/api/gold/candles", query_string={"tf": "M5", **params})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()
+
+    def test_viewport_matches_isolated_engine_and_ignores_both_sides(self):
+        start, end = NOW - 200 * 300, NOW - 80 * 300
+        self.store.save("M5", 7, self.feed.streams["M5"][:-1])
+        self.feed.timeout = True
+        params = dict(scope="viewport", start=start, end=end, n_zones=3, window=40)
+        chart = self.chart(start=start, end=end)
+        self.assertEqual([b["time"] for b in chart["candles"]], list(range(start, end, 300)))
+        self.assertTrue(all(not b["forming"] for b in chart["candles"]))
+        result = self.api(**params)
+        self.assertNotIn("kline", result)
+        self.assertNotIn("preview_time", result)
+        self.assertEqual((result["first_open"], result["last_close"], result["data_bars"]), (start, end, 120))
+        self.assertEqual(result["current_price"], round(chart["candles"][-1]["close"], 4))
+        frame = app._gold_frame(self.store.rows("M5", start, end))
+        expected = app._analyze_df(frame, 40, 3, "XAUUSD", "M5", do_mtf=False)
+        self.assertEqual({k: result[k] for k in expected}, expected)
+
+        with sqlite3.connect(self.store.path) as db:
+            db.execute("""UPDATE candles SET open=open*3, high=high*3, low=low*3, close=close*3,
+                          tick_volume=tick_volume+999 WHERE time<? OR time>=?""", (start, end))
+        app._gold_results.clear()
+        self.assertEqual(self.api(**params), result)
+        self.assertEqual(self.feed.calls, [])
+
+    def test_viewport_threshold_zero_volume_and_reuse(self):
+        bars = candles("M5", 60)
+        bars[20]["volume"] = 0
+        self.store.save("M5", 7, bars)
+        with patch.object(app, "_analyze_df", wraps=app._analyze_df) as engine:
+            short = self.api(scope="viewport", start=bars[1]["time"], end=NOW, mtf="true")
+            self.assertEqual(short["data_bars"], 59)
+            self.assertIn("缩小图表以查看更多 K 线", short["message"])
+            self.assertEqual((short["zones"], short["summary"], short["engine"]), ([], {}, {}))
+            engine.assert_not_called()
+            params = dict(scope="viewport", start=bars[0]["time"], end=NOW)
+            result = self.api(**params)
+            self.assertEqual(result["data_bars"], 60)
+            self.assertEqual(result["current_price"], round(bars[-1]["close"], 4))
+            self.assertEqual(self.api(**params), result)
+            self.assertEqual(engine.call_count, 1)
+            self.assertEqual(self.api(direction="short", **params)["summary"]["direction"], "short")
+            self.assertEqual(engine.call_count, 2)
+        self.assertFalse(self.feed.calls)
+
+    def test_neighbors_must_open_and_close_inside_viewport(self):
+        start, end = NOW - 120 * 300, NOW
+        neighbors = []
+        for period in ("M5", "M15", "M30", "M3", "M1"):
+            seconds = PERIODS[period]
+            # M15/M30 each have one straddling candle at either edge.
+            offset = 60 if period != "M5" else 0
+            bars = candles(period, (end - start) // seconds + 4, end + 2 * seconds + offset)
+            self.store.save(period, 7, bars)
+            inside = [dict(b, tick_volume=b["volume"]) for b in bars
+                      if start <= b["time"] and b["time"] + seconds <= end]
+            if period == "M5":
+                main = app._gold_frame(inside)
+            elif len(inside) >= 60:
+                neighbors.append({"tf": period, "df": app._gold_frame(inside)})
+        result = self.api(scope="viewport", start=start, end=end, mtf="true", n_zones=3, window=40)
+        self.assertEqual(result["mtf_omitted"], {"M15": 39, "M30": 19})
+        expected = app._analyze_df(main, 40, 3, "XAUUSD", "M5", mtf_frames=neighbors)
+        for field in ("zones", "mtf_zones", "summary"):
+            self.assertEqual(result[field], expected[field], field)
+        self.assertFalse(self.feed.calls)
+
+    def test_backward_pages_resume_at_coverage_edge_and_stop_at_origin(self):
+        before = NOW - 3 * 86400
+        self.store.save("M5", 7, [], (before, NOW))
+        empty = self.chart(before=NOW)
+        self.assertEqual((empty["candles"], empty["next_before"]), ([], before))
+        self.assertFalse(self.feed.calls)
+        bars = candles("M5", PAGE_SIZE * 2 + 7, end=before)
+        self.feed.streams["M5"] = bars
+        self.feed.hold = True
+        pending = self.chart(before=before)
+        self.assertEqual((pending["sync_status"], pending["next_before"]), ("syncing", before))
+        self.feed.hold = False
+        pages = []
+        cursor = before
+        while cursor is not None:
+            page = self.chart(before=cursor)
+            times = [b["time"] for b in page["candles"]]
+            self.assertLessEqual(len(times), PAGE_SIZE)
+            self.assertTrue(all(t < cursor for t in times))
+            pages = times + pages
+            previous, cursor = cursor, page["next_before"]
+            self.assertTrue(cursor is None or cursor < previous)
+        self.assertEqual(pages, [b["time"] for b in bars])
+        self.feed.timeout = True
+        self.feed.calls.clear()
+        cached = self.chart(before=before)
+        self.assertEqual(len(cached["candles"]), PAGE_SIZE)
+        self.assertIsNone(self.chart(before=bars[0]["time"])["next_before"])
+        self.assertEqual(self.feed.calls, [])
+
+    def test_chart_preview_requires_hub_confirmation_to_enter_viewport(self):
+        latest = self.chart()
+        self.assertEqual(len(latest["candles"]), PAGE_SIZE + 1)
+        preview = latest["candles"][-1]
+        self.assertEqual((preview["time"], preview["forming"]), (NOW, True))
+        self.now += 299
+        self.chart()  # Cache the preview one second before its nominal close.
+        self.now += 1
+        self.feed.timeout = True
+        offline = self.chart()
+        self.assertFalse(any(b["time"] == NOW for b in offline["candles"]))
+        start = NOW - 59 * 300
+        short = self.api(scope="viewport", start=start, end=self.now)
+        self.assertEqual(short["data_bars"], 59)
+        self.feed.timeout = False
+        self.feed.streams["M5"].extend(candles("M5", 1, end=self.now + 300))
+        refreshed = self.chart()["candles"]
+        self.assertEqual([b["forming"] for b in refreshed if b["time"] == NOW], [False])
+        self.assertTrue(refreshed[-1]["forming"])
+        complete = self.api(scope="viewport", start=start, end=self.now)
+        self.assertEqual((complete["data_bars"], complete["last_close"]), (60, self.now))
+
+    def test_history_cursor_inside_a_forming_bar_returns_only_closed_data(self):
+        self.now = NOW + 60
+        page = self.chart(before=self.now)
+        self.assertEqual(page["before"], self.now)
+        self.assertEqual(len(page["candles"]), PAGE_SIZE)
+        self.assertEqual(page["candles"][-1]["time"], NOW - 300)
+        self.assertTrue(all(not b["forming"] for b in page["candles"]))
+        self.assertEqual(page["next_before"], page["candles"][0]["time"])
+
+    def test_viewport_and_page_validation(self):
+        with app.app.test_client() as client:
+            for params in ({}, {"start": NOW - 3600}, {"start": NOW, "end": NOW + 1},
+                           {"source": "parquet", "start": NOW - 3600, "end": NOW}):
+                self.assertEqual(client.get("/api/analyze", query_string={"scope": "viewport", **params}).status_code, 400)
+            for params in ({"tf": "H2"}, {"before": "bad"}, {"before": NOW + 1}, {"before": FIRST_TIME - 1},
+                           {"before": NOW, "start": NOW - 3600, "end": NOW}, {"end": NOW}):
+                self.assertEqual(client.get("/api/gold/candles", query_string=params).status_code, 400)
+        self.assertFalse(self.feed.calls)
 
     def test_cold_start_pages_then_restart_and_offline_history_use_only_sqlite(self):
         result = self.api()
