@@ -1,8 +1,7 @@
-/* One chart session per timeframe and date selection. All times are UTC seconds. */
+/* One chart session per timeframe. All times are UTC seconds. */
 class GoldViewport {
-  constructor(tf, dates){
+  constructor(tf){
     this.tf = tf;
-    this.dates = dates;
     this.state = initMarketChart();
     this.scale = this.state.chart.timeScale();
     this.scale.applyOptions({timeVisible:tf !== 'D1', minBarSpacing:0.1});
@@ -63,9 +62,8 @@ class GoldViewport {
   async loadCandles(){
     if (this.disposed || document.hidden || this.feedRequest) return;
     const controller = this.feedRequest = new AbortController();
-    let retry = true;
     try {
-      const data = await this.get('/api/gold/candles', this.dates, controller);
+      const data = await this.get('/api/gold/candles', {}, controller);
       if (controller.signal.aborted) return;
       this.seconds = data.period_seconds;
       this.feedStatus = data.sync_status;
@@ -73,14 +71,13 @@ class GoldViewport {
       else if (this.cursor != null) this.cursor = Math.min(this.cursor, data.next_before);
       this.hasSnapshot = true;
       this.merge(data.candles, {snapshot:true, asOf:data.end});
-      retry = !this.dates || !this.settled(data.sync_status);
     } catch (error){
       if (!controller.signal.aborted) this.feedStatus = error.message;
     } finally {
       if (!controller.signal.aborted){
         this.feedRequest = null;
         this.updateStatus();
-        if (retry) this.feedTimer = setTimeout(() => this.loadCandles(), 5000);
+        this.feedTimer = setTimeout(() => this.loadCandles(), 5000);
       }
     }
   }
@@ -106,7 +103,7 @@ class GoldViewport {
     const range = this.scale.getVisibleLogicalRange();
     if (this.cursor == null) return false;
     if (!range) return this.interacted && !this.state.bars.length;
-    return range.from <= 25 && (this.interacted || !this.dates || range.from < -0.5);
+    return range.from <= 25;
   }
 
   queuePage(delay = 0){
@@ -154,7 +151,7 @@ class GoldViewport {
     }
   }
 
-  merge(incoming, {snapshot = false, fill = false, asOf} = {}){
+  merge(incoming, {snapshot = false, asOf} = {}){
     const state = this.state, previous = state.bars;
     const last = previous.at(-1);
     const byTime = new Map(previous.map(bar => [bar.time, bar]));
@@ -185,13 +182,13 @@ class GoldViewport {
           state.candles.setData(bars);
           state.volume.setData(bars.map(volumePoint));
         }
-        if (bars.length && (!last || (this.dates && (snapshot || fill) && !this.interacted))){
-          const from = this.dates ? 0 : bars.length - 150;
-          this.scale.setVisibleLogicalRange({from:Math.min(from, bars.length - 2), to:bars.length - 1});
+        if (bars.length && !last){
+          const closedCount = bars.length - (bars.at(-1).forming ? 1 : 0);
+          this.scale.setVisibleLogicalRange({from:closedCount - 120, to:bars.length - 1});
         } else if (logical && bars.length){
           // Anchor the same candle and fractional offset across prepends and gap fills.
           const index = Math.min(previous.length - 1, Math.max(0, Math.ceil(logical.from)));
-          const follow = !this.dates && snapshot && logical.to >= previous.length - 1 - 0.00001;
+          const follow = snapshot && logical.to >= previous.length - 1 - 0.00001;
           const anchor = bars.findIndex(bar => bar.time >= previous[index].time);
           const shift = follow ? bars.length - previous.length
             : (anchor < 0 ? bars.length - 1 : anchor) - index;
@@ -205,24 +202,24 @@ class GoldViewport {
   }
 
   selection(){
-    const range = this.scale.getVisibleLogicalRange(), bars = this.state.bars;
-    // Logical coordinates are fractional. Include candle centers inside the plot.
-    const first = range ? Math.max(0, Math.ceil(range.from - 0.00001)) : 0;
-    const endIndex = range ? Math.min(bars.length, Math.floor(range.to + 0.00001) + 1) : 0;
-    const visible = bars.slice(first, Math.max(first, endIndex));
+    const range = this.scale.getVisibleLogicalRange();
+    // Use the candle series' own first and last visible times, including clipped edge candles.
+    const bounds = this.state.candles.barsInLogicalRange(range);
+    const visible = bounds?.from == null || bounds.to == null ? []
+      : this.state.bars.filter(bar => bar.time >= bounds.from && bar.time <= bounds.to);
     const closed = visible.filter(bar => !bar.forming);
     const start = closed[0]?.time, last = closed.at(-1);
     const end = last ? last.time + this.seconds : undefined;
     const params = {scope:'viewport', source:'gold', start, end, ...analysisOptions()};
     const key = JSON.stringify([this.tf, params, closed.length]);
-    return {key, params, closed, last, visibleLast:visible.at(-1), range};
+    return {key, params, visible, closed, last, visibleLast:visible.at(-1), range};
   }
 
   rangeChanged(){
     if (this.disposed || document.hidden || this.mutating) return;
     const view = this.selection();
     this.queuePage();
-    this.state.visibleLast = view.visibleLast;
+    this.state.viewport = view;
     const span = view.last ? beijingTime(view.params.start) + ' — ' + beijingTime(view.params.end) : '—';
     $('#chartHint').textContent = this.tf + ' · 北京时间 ' + span + ' · 已收盘 ' + view.closed.length + ' 根'
       + (view.visibleLast?.forming ? ' · 末根形成中' : '');
@@ -273,7 +270,7 @@ class GoldViewport {
         // The analysis request can confirm missing candles after the chart was read.
         const page = await this.get('/api/gold/candles', {start:data.start, end:data.end}, controller);
         if (!current()) return;
-        this.merge(page.candles, {fill:true});
+        this.merge(page.candles);
         if (current()) this.scheduleAnalysis(view, 5000);
         return;
       }

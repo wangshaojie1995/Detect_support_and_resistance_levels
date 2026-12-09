@@ -30,6 +30,7 @@ from src.local_data_loader import (
 )
 from src.market_store import DEFAULT_BARS, FIRST_TIME, PAGE_SIZE, PERIODS, SYMBOL, MarketStore
 from src.market_sync import MarketHub, MarketSync, closed_open_end
+from src.srlab.detectors import V3Params
 from src.sr_engine import (
     DIRECTION_LABELS, SREngine, attach_mtf, build_summary, get_calibration,
     get_prob_models,
@@ -98,13 +99,13 @@ def _kline_to_json(df, n_bars: int = 150) -> dict:
 
 def _analyze_df(df, window: int, n_zones: int, symbol: str, tf: str,
                 do_mtf: bool = True, mtf_frames=None,
-                direction: str = "long") -> dict:
+                direction: str = "long", *, viewport: bool = False) -> dict:
     """
     对单个 DataFrame 执行完整分析。
 
     算法走 src/sr_engine.SREngine（即回测里验证过的 V3Fusion），
     不再复制一套线上逻辑。window 参数保留用于兼容前端，
-    实际回看长度由 V3Params.lookback / hist_lookback 控制。
+    黄金视窗按各周期在同一时段内的全部已收盘样本计算。
     """
     if len(df) < 60:
         raise ValueError(f"数据不足：仅 {len(df)} 条，需要 ≥ 60 条")
@@ -112,8 +113,14 @@ def _analyze_df(df, window: int, n_zones: int, symbol: str, tf: str,
     current_price = float(df["close"].iloc[-1])
     latest_pct = float(df["pct_chg"].iloc[-1]) if "pct_chg" in df.columns else 0.0
 
-    eng = SREngine(n_zones=n_zones * 2)
-    zones, info = eng.detect(df, symbol)
+    def detect(frame):
+        params = None
+        if viewport:
+            n = len(frame)
+            params = V3Params(lookback=n, hist_lookback=n, pivot_lookback=n, require_traded_center=True)
+        return SREngine(params=params, n_zones=n_zones * 2).detect(frame, symbol)
+
+    zones, info = detect(df)
     if info.get("error"):
         raise ValueError(info["error"])
 
@@ -128,7 +135,7 @@ def _analyze_df(df, window: int, n_zones: int, symbol: str, tf: str,
             if ndf is None or len(ndf) < 60:
                 continue
             try:
-                nz, _ = SREngine(n_zones=n_zones * 2).detect(ndf, symbol)
+                nz, _ = detect(ndf)
                 mtf_zones.append({
                     "tf": code,
                     "tf_label": TIMEFRAME_LABELS.get(code, code),
@@ -171,7 +178,7 @@ def _gold_analysis(tf, frames, window, n_zones, direction, viewport=False):
             neighbors = [{"tf": period, "df": df} for period, df in frames.items()
                          if period != tf and len(df) >= 60]
             _gold_results[key] = _analyze_df(frames[tf], window, n_zones, SYMBOL, tf,
-                                             mtf_frames=neighbors, direction=direction)
+                                             mtf_frames=neighbors, direction=direction, viewport=viewport)
             if len(_gold_results) > 32:
                 _gold_results.popitem(last=False)
         _gold_results.move_to_end(key)
@@ -253,6 +260,8 @@ def _analyze_gold(tf, window, n_zones, use_mtf, direction, data_dir=None, *, vie
         return frame, "local", None
 
     df, status, preview = load(tf, cutoff)
+    if viewport:
+        window = len(df)
     frames = {tf: df}
     statuses = {tf: status}
     omitted = {}
@@ -286,7 +295,7 @@ def _analyze_gold(tf, window, n_zones, use_mtf, direction, data_dir=None, *, vie
         if len(df) < 60:
             result["message"] = f"已收盘 {len(df)} 根，缩小图表以查看更多 K 线（至少 60 根）"
         first_open = int(df["date"].iloc[0].tz_localize("Asia/Shanghai").timestamp()) if len(df) else None
-        result.update(scope="viewport", start=start, end=cutoff, first_open=first_open)
+        result.update(scope="viewport", start=start, end=cutoff, first_open=first_open, window=window)
         return jsonify(result)
     chart = _kline_to_json(df)
     if live and preview:

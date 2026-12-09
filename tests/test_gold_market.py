@@ -107,7 +107,7 @@ class GoldMarketTest(unittest.TestCase):
         self.assertEqual((result["first_open"], result["last_close"], result["data_bars"]), (start, end, 120))
         self.assertEqual(result["current_price"], round(chart["candles"][-1]["close"], 4))
         frame = app._gold_frame(self.store.rows("M5", start, end))
-        expected = app._analyze_df(frame, 40, 3, "XAUUSD", "M5", do_mtf=False)
+        expected = app._analyze_df(frame, len(frame), 3, "XAUUSD", "M5", do_mtf=False, viewport=True)
         self.assertEqual({k: result[k] for k in expected}, expected)
 
         with sqlite3.connect(self.store.path) as db:
@@ -116,6 +116,32 @@ class GoldMarketTest(unittest.TestCase):
         app._gold_results.clear()
         self.assertEqual(self.api(**params), result)
         self.assertEqual(self.feed.calls, [])
+
+    def test_wide_viewport_uses_older_visible_prices_to_locate_zones(self):
+        bars = candles("M5", 960)
+        for bar in bars[:150]:
+            for field in ("open", "high", "low", "close"):
+                bar[field] -= 40.37
+        self.store.save("M5", 7, bars)
+        wide = self.api(scope="viewport", start=bars[0]["time"], end=NOW)
+        tail = self.api(scope="viewport", start=bars[-750]["time"], end=NOW)
+        self.assertEqual((wide["window"], tail["window"]), (960, 750))
+        self.assertEqual(wide["current_price"], tail["current_price"])
+        self.assertTrue(wide["zones"] and tail["zones"])
+        self.assertNotEqual({z["center"] for z in wide["zones"]}, {z["center"] for z in tail["zones"]})
+        self.assertFalse(self.feed.calls)
+
+    def test_viewport_zone_centers_have_candle_evidence_even_across_price_gaps(self):
+        bars = candles("M5", 120)
+        for i, bar in enumerate(bars):
+            # Two disjoint price ranges, with no trades in between or outside them.
+            price = 2600 + 8 * (i % 4 < 2) + (i % 5) / 5
+            bar.update(open=price, high=price + .4, low=price - .4, close=price + .1)
+        self.store.save("M5", 7, bars)
+        result = self.api(scope="viewport", start=bars[0]["time"], end=NOW, n_zones=5)
+        self.assertTrue(result["zones"])
+        for zone in result["zones"]:
+            self.assertTrue(any(b["low"] <= zone["center"] <= b["high"] for b in bars), zone)
 
     def test_viewport_threshold_zero_volume_and_reuse(self):
         bars = candles("M5", 60)
@@ -154,7 +180,7 @@ class GoldMarketTest(unittest.TestCase):
                 neighbors.append({"tf": period, "df": app._gold_frame(inside)})
         result = self.api(scope="viewport", start=start, end=end, mtf="true", n_zones=3, window=40)
         self.assertEqual(result["mtf_omitted"], {"M15": 39, "M30": 19})
-        expected = app._analyze_df(main, 40, 3, "XAUUSD", "M5", mtf_frames=neighbors)
+        expected = app._analyze_df(main, len(main), 3, "XAUUSD", "M5", mtf_frames=neighbors, viewport=True)
         for field in ("zones", "mtf_zones", "summary"):
             self.assertEqual(result[field], expected[field], field)
         self.assertFalse(self.feed.calls)

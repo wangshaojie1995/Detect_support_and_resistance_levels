@@ -140,7 +140,7 @@ class SREngine:
 
     # ---------- 构造因果上下文 ----------
     @staticmethod
-    def build_ctx(df: pd.DataFrame, code: str, t: Optional[int] = None) -> Ctx:
+    def build_ctx(df: pd.DataFrame, code: str, t: Optional[int] = None, *, pivot_lookback: int = 600) -> Ctx:
         h = df["high"].to_numpy(np.float64)
         l = df["low"].to_numpy(np.float64)
         c = df["close"].to_numpy(np.float64)
@@ -156,14 +156,14 @@ class SREngine:
                    close=c[:t + 1], volume=v[:t + 1],
                    atr=float(atr[t]), tick=float(tick),
                    atr_arr=atr[:t + 1],
-                   pivots=piv.view_at(t, max_lookback=600))
+                   pivots=piv.view_at(t, max_lookback=pivot_lookback))
 
     # ---------- 主入口 ----------
     def detect(self, df: pd.DataFrame, code: str) -> Tuple[List[dict], dict]:
         """返回 (zones_json, context_info)"""
         if len(df) < 60:
             return [], {"error": f"数据不足：{len(df)} 条"}
-        ctx = self.build_ctx(df, code)
+        ctx = self.build_ctx(df, code, pivot_lookback=self.det.p.pivot_lookback)
         atr = max(ctx.atr, 1e-12)
         price = ctx.price
 

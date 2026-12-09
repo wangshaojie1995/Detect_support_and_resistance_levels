@@ -351,6 +351,7 @@
   }
   .wrap{position:relative;z-index:1;max-width:1480px;padding-top:22px}
   header{margin-bottom:18px}
+  header:has(> #sourceField){display:grid;grid-template-columns:minmax(0,1fr) auto auto}
   .brand-text h1{font-size:24px;letter-spacing:.02em}
   .brand-text h1 em{color:var(--gold);font-weight:700}
   .brand-text p{color:#668797;font-family:var(--font-mono);font-size:10px;letter-spacing:.18em}
@@ -407,11 +408,20 @@
   .state .big{font-family:var(--font-mono);font-size:34px}
   .state .sub{font-family:var(--font-mono);font-size:11px}
   @media(max-width:760px){
+    header:has(> #sourceField){grid-template-columns:minmax(0,1fr) auto;gap:10px}
+    header > #sourceField{grid-column:2;grid-row:1}
+    header:has(> #sourceField) .head-meta{grid-column:1/-1}
     #priceChartCard .chart-title{flex-direction:column;align-items:flex-start;gap:4px}
     .terminal-strip{grid-template-columns:1fr 1fr}
     .terminal-cell:first-child{grid-column:1/-1}
     .wrap{padding:16px 12px 50px}
     .score-grid{grid-template-columns:1fr 1fr}
+  }
+  @media(max-width:420px){
+    header:has(> #sourceField) .brand{gap:8px}
+    header:has(> #sourceField) .mark{width:30px;height:30px;padding:4px}
+    header:has(> #sourceField) h1{font-size:20px}
+    header #sourceSel{font-size:13px;padding-inline:10px 24px}
   }
 </style>
 </head>
@@ -445,7 +455,11 @@
       </div>
     </div>
     <div class="head-meta">
-      <span class="pill" id="dirPill"><span class="dot off" id="dirDot"></span> <span id="dirPillText">未选择数据文件夹</span></span>
+      <span class="pill" id="dirPill"><span class="dot off" id="dirDot"></span> <span id="dirPillText">黄金实盘 · 北京时间</span></span>
+    </div>
+    <div class="field sel" id="sourceField">
+      <label for="sourceSel">数据源</label>
+      <select id="sourceSel"><option value="gold">黄金实盘</option><option value="parquet">本地 Parquet</option></select>
     </div>
   </header>
 
@@ -460,25 +474,20 @@
   </div>
 
   <!-- ===== Data dir hero ===== -->
-  <div class="hero">
+  <div class="hero" id="dataDirHero" hidden>
     <div class="hero-row">
-      <div class="field sel">
-        <label for="sourceSel">数据源</label>
-        <select id="sourceSel"><option value="gold">黄金实盘</option><option value="parquet">本地 Parquet</option></select>
-      </div>
-      <div class="field sel" id="rangeField">
+      <div class="field sel" id="rangeField" hidden>
         <label for="rangeMode">分析时段</label>
         <select id="rangeMode"><option value="latest">最新行情</option><option value="history">历史区间</option></select>
       </div>
       <div class="field" id="fromField" hidden><label for="rangeFrom">开始 · 北京时间</label><input id="rangeFrom" type="datetime-local"></div>
       <div class="field" id="toField" hidden><label for="rangeTo">结束 · 北京时间</label><input id="rangeTo" type="datetime-local"></div>
-      <div class="field dir" id="dirField" hidden>
+      <div class="field dir" id="dirField">
         <label>LOCAL MARKET DATA / PARQUET ROOT</label>
         <input type="text" id="dirInput" placeholder="{% if mounted_data_dir %}{{ mounted_data_dir }} 或其子目录{% else %}例如 D:\MT5_K线数据{% endif %}" value="{{ mounted_data_dir }}">
       </div>
-      <button class="btn secondary" id="browseDirBtn" hidden data-mounted-dir="{{ mounted_data_dir }}">{{ '加载数据目录' if mounted_data_dir else '点击选择数据文件夹' }}</button>
+      <button class="btn secondary" id="browseDirBtn" data-mounted-dir="{{ mounted_data_dir }}">{{ '加载数据目录' if mounted_data_dir else '点击选择数据文件夹' }}</button>
     </div>
-    <div class="dir-status" id="goldStatus" aria-live="polite"></div>
     <div class="dir-status" id="dirStatus" style="display:none">
       <span>当前目录：</span><span class="lbl" id="dirLbl">—</span>
       <span>·</span><span>品种数：<span class="lbl" id="instCount">—</span></span>
@@ -532,6 +541,7 @@
       <button class="btn primary" id="analyzeBtn">分析单品种</button>
       <button class="btn primary" id="analyzeAllBtn" style="background:linear-gradient(135deg,#4ade80,#22c55e);color:#06280f">分析全部</button>
     </div>
+    <div class="dir-status" id="goldStatus" aria-live="polite"></div>
   </div>
 
   <!-- ===== Empty state ===== -->
@@ -783,8 +793,8 @@ function cancelAnalysis(){
   stopLoading();
 }
 function rangeFields(){
-  const available = $('#sourceSel').value === 'gold'
-    || ($('#symbolSel').value === 'XAUUSD' && goldPeriods.includes($('#tfSel').value));
+  const available = $('#sourceSel').value === 'parquet'
+    && $('#symbolSel').value === 'XAUUSD' && goldPeriods.includes($('#tfSel').value);
   $('#rangeField').hidden = !available;
   const historical = available && $('#rangeMode').value === 'history';
   $('#fromField').hidden = $('#toField').hidden = !historical;
@@ -798,11 +808,17 @@ function selectSource(){
   cancelAnalysis();
   goldView?.dispose();
   goldView = null;
-  const gold = $('#sourceSel').value === 'gold';
+  const selector = $('#sourceSel');
+  const gold = selector.value === 'gold';
+  const focused = document.activeElement === selector;
+  $('#dataDirHero').hidden = gold;
+  if (gold) $('header').append($('#sourceField'));
+  else $('#rangeField').before($('#sourceField'));
+  if (focused) selector.focus({preventScroll:true});
   $('#referenceLabel').textContent = gold ? '窗口收盘价' : '当前价';
   $('#distanceLabel').textContent = gold ? '距窗口收盘价' : '距现价';
-  $('#dirField').hidden = $('#browseDirBtn').hidden = $('#windowField').hidden = $('#analyzeAllBtn').hidden = gold;
-  $('#rangeField').hidden = $('#goldStatus').hidden = !gold;
+  $('#windowField').hidden = $('#analyzeAllBtn').hidden = gold;
+  $('#goldStatus').hidden = !gold;
   $('#dirStatus').style.display = $('#detailWrap').style.display = $('#summaryWrap').style.display = 'none';
   $('#analyzeHero').style.display = gold ? 'block' : 'none';
   $('#emptyState').style.display = gold ? 'none' : 'block';
@@ -810,7 +826,6 @@ function selectSource(){
   $('#dirDot').classList.add('off');
   $('#dirPillText').textContent = gold ? '黄金实盘 · 北京时间' : '未选择数据文件夹';
   $('#goldStatus').textContent = '';
-  rangeFields();
   showError('');
   if (gold){
     $('#symbolSel').replaceChildren(new Option('XAUUSD','XAUUSD'));
@@ -819,7 +834,6 @@ function selectSource(){
     analyze();
   } else {
     $('#symbolSel').replaceChildren(new Option('— 选择品种 —',''));
-    rangeFields();
     fetch('/api/data_dir').then(r=>r.json()).then(d=>{
       if ($('#sourceSel').value === 'parquet' && d.set){
         $('#dirInput').value = d.path;
@@ -827,29 +841,13 @@ function selectSource(){
       }
     }).catch(e=>showError(e.message));
   }
+  rangeFields();
 }
 async function analyze(){
   const source = $('#sourceSel').value, symbol = $('#symbolSel').value;
-  if (!symbol){ cancelAnalysis(); showError('请选择品种'); return; }
   const tf = $('#tfSel').value;
-  let dates = null;
-  if (!$('#rangeField').hidden && $('#rangeMode').value === 'history'){
-    const timestamp = id => Date.parse($(id).value + ':00+08:00') / 1000;
-    const start = timestamp('#rangeFrom'), end = timestamp('#rangeTo');
-    if (!(start < end && end <= Date.now()/1000)){
-      cancelAnalysis();
-      if (source === 'gold'){
-        goldView?.dispose();
-        goldView = null;
-        $('#detailWrap').style.display = 'none';
-      }
-      showError('请检查北京时间起止范围');
-      return;
-    }
-    dates = {start, end};
-  }
   if (source === 'gold'){
-    if (goldView && goldView.tf === tf && goldView.dates?.start === dates?.start && goldView.dates?.end === dates?.end){
+    if (goldView && goldView.tf === tf){
       goldView.rangeChanged();
       return;
     }
@@ -858,11 +856,22 @@ async function analyze(){
     marketChart = null;
     showError('');
     $('#detailWrap').style.display = 'block';
-    goldView = new GoldViewport(tf, dates);
+    goldView = new GoldViewport(tf);
     goldView.loadCandles();
     return;
   }
   cancelAnalysis();
+  if (!symbol){ showError('请选择品种'); return; }
+  let dates = null;
+  if (!$('#rangeField').hidden && $('#rangeMode').value === 'history'){
+    const timestamp = id => Date.parse($(id).value + ':00+08:00') / 1000;
+    const start = timestamp('#rangeFrom'), end = timestamp('#rangeTo');
+    if (!(start < end && end <= Date.now()/1000)){
+      showError('请检查北京时间起止范围');
+      return;
+    }
+    dates = {start, end};
+  }
   const controller = new AbortController();
   activeAnalysis = controller;
   const params = new URLSearchParams({
@@ -887,7 +896,7 @@ async function analyze(){
 }
 $('#sourceSel').addEventListener('change', selectSource);
 $('#rangeMode').addEventListener('change', ()=>{ rangeFields(); analyze(); });
-for (const id of ['#tfSel','#zonesSel','#dirSel','#mtfChk','#rangeFrom','#rangeTo']){
+for (const id of ['#tfSel','#zonesSel','#dirSel','#mtfChk']){
   $(id).addEventListener('change', ()=>{
     if (id === '#tfSel') rangeFields();
     if ($('#sourceSel').value === 'gold') analyze();
@@ -1098,15 +1107,17 @@ const TF_ZONE_COLORS = {
 let marketChart;
 
 function showCandleValues(state){
-  const bar = state.bars.find(b => b.time === state.hoverTime)
-    || ('visibleLast' in state ? state.visibleLast : state.bars.at(-1));
+  const bars = state.viewport?.visible ?? state.bars;
+  const hovered = bars.find(b => b.time === state.hoverTime);
+  const bar = hovered || state.viewport?.last || bars.at(-1);
   const readout = $('#chartReadout');
   if (!bar){
     readout.textContent = '暂无 K 线数据';
     return;
   }
+  const label = state.viewport ? (bar.forming ? '形成中' : hovered ? '已收盘' : '分析末根') + ' · ' : '';
   readout.textContent = [
-    beijingTime(bar.time), '开 ' + fmtPrice(bar.open), '高 ' + fmtPrice(bar.high),
+    label + beijingTime(bar.time), '开 ' + fmtPrice(bar.open), '高 ' + fmtPrice(bar.high),
     '低 ' + fmtPrice(bar.low), '收 ' + fmtPrice(bar.close), '量 ' + fmt(bar.volume, 0),
     'EMA20 ' + fmtPrice(state.visibleEma ? state.visibleEma.get(bar.time) : bar.ema)
   ].join('　');

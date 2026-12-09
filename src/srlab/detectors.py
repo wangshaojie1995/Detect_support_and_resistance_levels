@@ -571,6 +571,7 @@ class V3Params(V2Params):
     s_width: float = 0.3
     # 候选补齐
     fill_quota_per_side: int = 3
+    require_traded_center: bool = False
 
 
 @dataclass
@@ -608,10 +609,17 @@ class V3Fusion(V2Fusion):
         hist_lo = max(0, ctx.n - p.hist_lookback)
         out: List[Level] = []
 
+        traded = None
+        if p.require_traded_center:
+            # Count candles covering each bin center, including wick extremes and zero-volume bars.
+            lows_at_or_below = np.searchsorted(np.sort(l), px, side="right")
+            highs_below = np.searchsorted(np.sort(h), px, side="left")
+            traded = lows_at_or_below > highs_below
+
         for loc, pvz, kind in ((loc_sup, pv_sup, "support"),
                               (loc_res, pv_res, "resistance")):
             idxs = self._candidates(loc, px, price, kind, atr, min_d,
-                                    p.fill_quota_per_side, p.prefilter_k)
+                                    p.fill_quota_per_side, p.prefilter_k, traded)
             for i in idxs:
                 center = float(px[i])
                 zlo, zhi = self._zone_bounds(loc, px, i, atr, bin_w)
@@ -652,7 +660,7 @@ class V3Fusion(V2Fusion):
 
     def _candidates(self, loc: np.ndarray, px: np.ndarray, price: float,
                     kind: str, atr: float, min_d: int,
-                    quota: int, cap: int) -> List[int]:
+                    quota: int, cap: int, traded: Optional[np.ndarray] = None) -> List[int]:
         """
         候选生成 + 配额补齐。
 
@@ -661,16 +669,15 @@ class V3Fusion(V2Fusion):
         其中相当一部分只是"输出得更多"）。
         这里在峰值不足时，用满足间距约束的次高点补齐到 quota。
         """
-        p = self.p
-        band = (p.max_dist_atr, )
-
         def ok(i: int) -> bool:
+            if traded is not None and not traded[i]:
+                return False
             cc = float(px[i])
             if kind == "support" and cc >= price:
                 return False
             if kind == "resistance" and cc <= price:
                 return False
-            return abs(cc - price) / atr <= p.max_dist_atr
+            return abs(cc - price) / atr <= self.p.max_dist_atr
 
         peaks = [int(i) for i in find_peaks_simple(loc, min_distance=min_d) if ok(i)]
         peaks.sort(key=lambda i: -loc[i])
